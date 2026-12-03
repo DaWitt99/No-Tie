@@ -397,6 +397,9 @@
 .markdown-editor .milkdown th:hover .column-resize-handle, .markdown-editor .milkdown td:hover .column-resize-handle { opacity: .8; }
 .markdown-editor .milkdown.resize-cursor { cursor: col-resize; }
 .markdown-editor .milkdown td, .markdown-editor .milkdown th { position: relative; }
+.markdown-editor .milkdown td:focus-within, .markdown-editor .milkdown th:focus-within { background: #eef1ff; box-shadow: inset 0 0 0 2px #8b99e5; }
+.markdown-editor .milkdown td.selectedCell, .markdown-editor .milkdown th.selectedCell { background: #dce5ff !important; box-shadow: inset 0 0 0 2px #596fce; }
+.markdown-editor .milkdown table.ProseMirror-selectednode { outline: 3px solid #596fce; outline-offset: 3px; }
 .markdown-editor .milkdown tr:hover td:last-child::after, .markdown-editor .milkdown tr:hover th:last-child::after { position: absolute; right: 0; bottom: 0; width: 34px; height: 4px; border-radius: 4px 0 0; background: #8190df; content: ''; opacity: .5; pointer-events: none; }
 .table-row-cursor, .table-row-cursor * { cursor: row-resize !important; }
 .table-row-resizing, .table-row-resizing * { cursor: row-resize !important; user-select: none !important; }
@@ -1362,9 +1365,10 @@
 .drawing-stage-wrap { position: relative; }
 .drawing-canvas-area { position: relative; width: 100%; aspect-ratio: 800 / 500; }
 .drawing-canvas-area .drawing-stage { width: 100%; height: 100%; min-height: 0; aspect-ratio: auto; }
-.drawing-minimap { position: absolute; right: 9px; bottom: 9px; z-index: 2; width: 142px; padding: 5px; border: 1px solid #dfe3ed; border-radius: 7px; background: #ffffffed; box-shadow: 0 3px 12px #222b4017; pointer-events: none; }
-.drawing-minimap svg { display: block; width: 100%; aspect-ratio: 800 / 500; border: 1px solid #eff0f4; }
-.drawing-minimap span { display: block; padding-top: 3px; color: #81899a; font-size: 8px; text-align: right; }
+.drawing-minimap { position: absolute; right: 9px; bottom: 9px; z-index: 2; width: 142px; padding: 5px; border: 1px solid #dfe3ed; border-radius: 7px; background: #ffffffed; box-shadow: 0 3px 12px #222b4017; }
+.drawing-minimap svg { display: block; width: 100%; aspect-ratio: 800 / 500; border: 1px solid #eff0f4; cursor: crosshair; touch-action: none; }
+.drawing-minimap [data-minimap-viewport] { cursor: move; }
+.drawing-minimap span { display: block; padding-top: 3px; color: #81899a; font-size: 8px; text-align: right; pointer-events: none; }
 .drawing-comment-pin { position: absolute; z-index: 3; transform: translate(-50%, -50%); }
 .drawing-comment-pin > button { display: grid; place-items: center; width: 25px; height: 25px; padding: 0; border: 1px solid #e6aa43; border-radius: 50%; color: #8a5b0b; background: #fff4cf; box-shadow: 0 2px 8px #222b4024; cursor: pointer; }
 .drawing-comment-popover { position: absolute; top: 30px; left: 13px; display: flex; min-width: 130px; max-width: 220px; gap: 7px; padding: 8px; border: 1px solid #e8dfc4; border-radius: 7px; color: #655a41; background: #fffdf5; box-shadow: 0 6px 20px #222b4022; font-size: 10px; }
@@ -1374,7 +1378,7 @@
 .drawing-comment-composer textarea { min-height: 70px; resize: vertical; padding: 7px; border: 1px solid #e3e6ee; border-radius: 6px; font: inherit; font-size: 11px; }
 .drawing-comment-composer > div { display: flex; justify-content: flex-end; gap: 5px; }
 .drawing-comment-composer .button { min-height: 28px; padding: 0 9px; font-size: 10px; }
-.canvas-text-input { position: absolute; z-index: 2; min-width: 150px; max-width: 70%; padding: 2px 5px; border: 1px solid #6378dd; border-radius: 3px; outline: 2px solid #6378dd35; background: #ffffffed; line-height: 1.35; box-shadow: 0 2px 8px #1f2a441e; }
+.canvas-text-input { position: absolute; z-index: 2; min-width: 150px; max-width: 70%; box-sizing: border-box; padding: 3px 5px; border: 1px solid #6378dd; border-radius: 3px; outline: 2px solid #6378dd35; background: #ffffffed; font-family: inherit; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; resize: none; box-shadow: 0 2px 8px #1f2a441e; }
 .canvas-child-text-input { min-width: 0; max-width: none; padding: 2px 4px; transform: translate(-50%, -50%); text-align: center; text-shadow: 0 0 2px #fff, 0 0 4px #fff, 0 0 6px #fff; }
 .modal-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; border-top: 1px solid #e8e9ef; background: #fff; }
 .modal-footer p { margin: 0; color: #979caa; font-size: 10px; }
@@ -3046,6 +3050,9 @@
 .drawing-quick-edit-drawer > header .tool-button { width: 27px; height: 27px; }
 .drawing-quick-edit-drawer > section { display: flex; min-width: 0; flex-direction: column; gap: 7px; }
 .drawing-quick-edit-drawer h4 { margin: 0; color: #758098; font-size: 9px; font-weight: 700; }
+.quick-edit-color-target { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; border: 1px solid #eceef4; border-radius: 8px; background: #f5f6fa; }
+.quick-edit-color-target button { display: flex; min-width: 0; min-height: 31px; align-items: center; justify-content: center; gap: 5px; padding: 0 5px; border: 0; border-radius: 6px; color: #707a91; background: transparent; font: inherit; font-size: 9px; cursor: pointer; }
+.quick-edit-color-target button.active { color: #4c5fbd; background: #fff; box-shadow: 0 1px 3px #202a4118; }
 .quick-edit-color-picker { display: flex; min-height: 39px; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border: 1px solid #eceef4; border-radius: 7px; color: #5d6880; background: #fafbfe; font-size: 10px; }
 .quick-edit-color-picker input { width: 35px; height: 27px; padding: 1px; border: 1px solid #dfe3ed; border-radius: 5px; background: #fff; cursor: pointer; }
 .quick-edit-swatches { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }

@@ -4,6 +4,8 @@ import { Fragment } from '@milkdown/kit/prose/model'
 import {
   commonmark,
   createCodeBlockCommand,
+  listItemSchema,
+  paragraphSchema,
   strongSchema,
   toggleEmphasisCommand,
   toggleInlineCodeCommand,
@@ -20,10 +22,12 @@ import {
   toggleStrikethroughCommand,
 } from '@milkdown/kit/preset/gfm'
 import { listener, listenerCtx } from '@milkdown/kit/plugin/listener'
-import { toggleMark as toggleProseMark } from '@milkdown/kit/prose/commands'
+import { clipboard } from '@milkdown/kit/plugin/clipboard'
+import { baseKeymap, toggleMark as toggleProseMark } from '@milkdown/kit/prose/commands'
 import { TextSelection } from '@milkdown/kit/prose/state'
+import { splitListItem as splitListItemInList } from '@milkdown/kit/prose/schema-list'
 import type { EditorView } from '@milkdown/kit/prose/view'
-import { getMarkdown, replaceRange } from '@milkdown/kit/utils'
+import { $useKeymap, getMarkdown, replaceRange } from '@milkdown/kit/utils'
 import { markdownForEditor, markdownFromEditor } from './content'
 import { MarkdownContextMenu, type MarkdownMenuAction, type MarkdownNoteAction } from './MarkdownContextMenu'
 import { MarkdownTableMenu, type MarkdownTableAction } from './MarkdownTableMenu'
@@ -35,7 +39,6 @@ import type { NoteAsset, NoteAttachment } from './types'
 
 type ContextMenuState = { left: number; top: number; opensLeft: boolean; opensUp: boolean }
 type TableTarget = { tablePos: number; row: number; column: number; element: HTMLTableElement }
-type TableOverlayState = TableTarget & { left: number; top: number }
 type TableContextState = TableTarget & { left: number; top: number }
 type TableFilterState = { tablePos: number; column: number; value: string }
 type AssistPanel = 'outline' | 'find' | 'comments' | 'shortcuts' | 'validation' | null
@@ -49,6 +52,58 @@ type TextSegment = { from: number; to: number; start: number; end: number }
 const SHORTCUTS_STORAGE_KEY = 'no-tie-editor-shortcuts'
 const VALIDATION_STORAGE_KEY = 'no-tie-editor-validation'
 const DEFAULT_SHORTCUTS: EditorShortcutMap = { find: 'Ctrl+Shift+F', outline: 'Ctrl+Shift+O', comments: 'Ctrl+Shift+J', focus: 'Ctrl+Shift+M' }
+const shiftEnterAsEnterKeymap = $useKeymap('shiftEnterAsEnterKeymap', {
+  UseOrdinaryEnter: {
+    priority: 200,
+    shortcuts: 'Shift-Enter',
+    command: ctx => {
+      const splitListItem = splitListItemInList(listItemSchema.type(ctx))
+      return (state, dispatch, view) => {
+        if (tablePositionAt(state.doc, state.selection.from) !== undefined) return true
+        return splitListItem(state, dispatch, view) || baseKeymap.Enter(state, dispatch, view)
+      }
+    },
+  },
+})
+const tableEnterKeymap = $useKeymap('tableEnterKeymap', {
+  MoveToNextRowOrExit: {
+    priority: 200,
+    shortcuts: 'Enter',
+    command: ctx => {
+      const paragraphType = paragraphSchema.type(ctx)
+      return (state, dispatch) => {
+        const $pos = state.selection.$head
+        let tableDepth = -1
+        for (let depth = $pos.depth; depth > 0; depth--) {
+          if ($pos.node(depth).type.name === 'table') {
+            tableDepth = depth
+            break
+          }
+        }
+        if (tableDepth < 0) return false
+
+        const table = $pos.node(tableDepth)
+        const rowIndex = $pos.index(tableDepth)
+        const columnIndex = $pos.index(tableDepth + 1)
+        if (rowIndex + 1 >= table.childCount) {
+          const paragraph = paragraphType.createAndFill()
+          if (!paragraph) return false
+          const afterTable = $pos.before(tableDepth) + table.nodeSize
+          const transaction = state.tr.insert(afterTable, paragraph)
+          if (dispatch) dispatch(transaction.setSelection(TextSelection.near(transaction.doc.resolve(afterTable + 1), 1)).scrollIntoView())
+          return true
+        }
+
+        const nextCellPos = cellPositionAt(table, $pos.before(tableDepth), rowIndex + 1, columnIndex)
+        if (nextCellPos === undefined) return false
+        if (!dispatch) return true
+        const nextTextPos = Math.min(nextCellPos + 2, state.doc.content.size)
+        dispatch(state.tr.setSelection(TextSelection.near(state.doc.resolve(nextTextPos), 1)).scrollIntoView())
+        return true
+      }
+    },
+  },
+})
 
 function readShortcuts(): EditorShortcutMap {
   try {
@@ -265,8 +320,6 @@ export function MarkdownEditor({
   const editorRef = useRef<Editor | null>(null)
   const contextRange = useRef({ from: 0, to: 0 })
   const selectedRange = useRef({ from: 0, to: 0 })
-  const activeTableElement = useRef<HTMLTableElement | null>(null)
-  const tableToolbarDismissTimer = useRef<number | null>(null)
   const onChangeRef = useRef(onChange)
   const onSelectionChangeRef = useRef(onSelectionChange)
   const onOpenNoteRef = useRef(onOpenNote)
@@ -278,7 +331,6 @@ export function MarkdownEditor({
   const assistUpdateTimer = useRef<number | null>(null)
   const lastSelectionText = useRef('')
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
-  const [hoverTable, setHoverTable] = useState<TableOverlayState | null>(null)
   const [tableContextMenu, setTableContextMenu] = useState<TableContextState | null>(null)
   const tableFilter = useRef<TableFilterState | null>(null)
   const rowResize = useRef<{ row: HTMLTableRowElement; startY: number; startHeight: number; pointerId: number; changed: boolean } | null>(null)
@@ -331,7 +383,7 @@ export function MarkdownEditor({
           markdownUpdateTimer.current = window.setTimeout(() => flushPendingMarkdownUpdate(), 180)
         })
       })
-      .use([...commonmark, columnResizingPlugin, ...gfm, ...markdownMarkupPlugins, ...noteEmbedPlugins, listener])
+      .use([...commonmark, columnResizingPlugin, ...gfm, clipboard, ...shiftEnterAsEnterKeymap, ...tableEnterKeymap, ...markdownMarkupPlugins, ...noteEmbedPlugins, listener])
     void editor.create().then(() => {
       editorRef.current = editor
       const editorView = editor.ctx.get(editorViewCtx)
@@ -628,15 +680,11 @@ export function MarkdownEditor({
     const editor = editorRef.current
     if (!editor) return
     const view = editor.ctx.get(editorViewCtx)
-    const hit = view.posAtCoords({ left: event.clientX, top: event.clientY })
-    if (hit) view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(hit.pos))))
     const cell = (event.target as Element).closest('th, td') as HTMLTableCellElement | null
     const row = cell?.parentElement instanceof HTMLTableRowElement ? Array.from(table.rows).indexOf(cell.parentElement) : 0
     const target = tableTargetAt(view, table, row, cell?.cellIndex ?? 0, event.clientX, event.clientY)
     if (!target) return
-    activeTableElement.current = table
     showFilterForTarget(target)
-    setHoverTable({ ...target, left: Math.max(8, Math.min(table.getBoundingClientRect().left, window.innerWidth - 320)), top: Math.max(8, table.getBoundingClientRect().top) })
     setContextMenu(null)
     setTableContextMenu({
       ...target,
@@ -645,45 +693,9 @@ export function MarkdownEditor({
     })
   }
 
-  function updateTableHover(event: ReactMouseEvent<HTMLDivElement>) {
-    const eventTarget = event.target
-    if (!(eventTarget instanceof Element)) return
-    if (eventTarget.closest('.markdown-table-tools')) {
-      if (tableToolbarDismissTimer.current !== null) window.clearTimeout(tableToolbarDismissTimer.current)
-      tableToolbarDismissTimer.current = null
-      return
-    }
-    const table = eventTarget.closest('table') as HTMLTableElement | null
-    const cell = eventTarget.closest('th, td') as HTMLTableCellElement | null
-    if (!table || !cell) return
-    const editor = editorRef.current
-    if (!editor) return
-    const view = editor.ctx.get(editorViewCtx)
-    const row = cell.parentElement instanceof HTMLTableRowElement ? Array.from(table.rows).indexOf(cell.parentElement) : 0
-    const target = tableTargetAt(view, table, row, cell.cellIndex, event.clientX, event.clientY)
-    if (!target) return
-    const rect = table.getBoundingClientRect()
-    activeTableElement.current = table
-    setHoverTable(current => current?.tablePos === target.tablePos && current.row === target.row && current.column === target.column && current.element === table
-      ? current
-      : { ...target, left: Math.max(8, Math.min(rect.left, window.innerWidth - 320)), top: Math.max(8, rect.top) })
-    showFilterForTarget(target)
-  }
-
-  function dismissTableToolbar(event: ReactMouseEvent<HTMLDivElement>) {
+  function clearRowResizeCursorOnExit(event: ReactMouseEvent<HTMLDivElement>) {
     const related = event.relatedTarget
     if (!(related instanceof Element) || !related.closest('.markdown-editor')) document.body.classList.remove('table-row-cursor')
-    if (related instanceof Element && (activeTableElement.current?.contains(related) || related.closest('.markdown-table-tools'))) {
-      if (tableToolbarDismissTimer.current !== null) window.clearTimeout(tableToolbarDismissTimer.current)
-      tableToolbarDismissTimer.current = null
-      return
-    }
-    if (tableToolbarDismissTimer.current !== null) window.clearTimeout(tableToolbarDismissTimer.current)
-    tableToolbarDismissTimer.current = window.setTimeout(() => {
-      tableToolbarDismissTimer.current = null
-      activeTableElement.current = null
-      setHoverTable(null)
-    }, 180)
   }
 
   function showContextMenu(event: ReactMouseEvent<HTMLDivElement>) {
@@ -1138,24 +1150,6 @@ export function MarkdownEditor({
     }
   }, [noteId, tableFilterView, tableRevision])
 
-  useEffect(() => {
-    if (!hoverTable) return
-    const syncPosition = () => {
-      const rect = hoverTable.element.getBoundingClientRect()
-      if (!hoverTable.element.isConnected) {
-        setHoverTable(null)
-        return
-      }
-      setHoverTable(current => current ? { ...current, left: Math.max(8, Math.min(rect.left, window.innerWidth - 320)), top: Math.max(8, rect.top) } : current)
-    }
-    window.addEventListener('scroll', syncPosition, true)
-    window.addEventListener('resize', syncPosition)
-    return () => {
-      window.removeEventListener('scroll', syncPosition, true)
-      window.removeEventListener('resize', syncPosition)
-    }
-  }, [hoverTable])
-
   function applyAction(action: MarkdownMenuAction) {
     const editor = editorRef.current
     if (!editor) return
@@ -1301,9 +1295,8 @@ export function MarkdownEditor({
     aria-readonly={readOnly}
     onPointerDown={readOnly ? undefined : startRowResize}
     onContextMenu={readOnly ? undefined : showContextMenu}
-    onMouseOver={readOnly ? undefined : updateTableHover}
     onMouseMove={readOnly ? undefined : updateRowResizeCursor}
-    onMouseOut={readOnly ? undefined : dismissTableToolbar}
+    onMouseOut={readOnly ? undefined : clearRowResizeCursorOnExit}
     onClick={readOnly ? undefined : openWikiLink}
   >
     {!readOnly && <div className="markdown-assist">
@@ -1360,20 +1353,6 @@ export function MarkdownEditor({
     </div>}
     <div className="markdown-editor-canvas" ref={root} />
     {contextMenu && <MarkdownContextMenu {...contextMenu} noteActions={noteActions} onNoteAction={action => { setContextMenu(null); onNoteAction(action) }} onAction={applyAction} onDismiss={() => setContextMenu(null)} />}
-    {!tableContextMenu && hoverTable && <MarkdownTableMenu
-      key={`hover-${hoverTable.tablePos}-${hoverTable.row}-${hoverTable.column}`}
-      mode="toolbar"
-      left={hoverTable.left}
-      top={hoverTable.top}
-      row={hoverTable.row}
-      column={hoverTable.column}
-      filterValue={tableFilterView?.tablePos === hoverTable.tablePos && tableFilterView.column === hoverTable.column ? tableFilterView.value : ''}
-      copied={tableCopied}
-      onAction={action => applyTableAction(action, hoverTable, false)}
-      onCellColor={color => applyTableCellColor(color, hoverTable, false)}
-      onFilterChange={value => setFilterForTable(value, hoverTable)}
-      onDismiss={() => { activeTableElement.current = null; setHoverTable(null) }}
-    />}
     {tableContextMenu && <MarkdownTableMenu
       key={`context-${tableContextMenu.tablePos}-${tableContextMenu.row}-${tableContextMenu.column}`}
       mode="context"

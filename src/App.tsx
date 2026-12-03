@@ -907,7 +907,7 @@ function App() {
     setOrganizationSettings(current => {
       const currentNoteOrder = new Set(current.noteOrder)
       const currentFolderOrder = new Set(current.folderOrder)
-      const nextNotes = noteIds ? [...current.noteOrder.filter(id => validNoteIds!.has(id)), ...noteIds.filter(id => !currentNoteOrder.has(id))] : current.noteOrder
+      const nextNotes = validNoteIds ? [...current.noteOrder.filter(id => validNoteIds.has(id)), ...noteIds.filter(id => !currentNoteOrder.has(id))] : current.noteOrder
       const nextFolders = [...current.folderOrder.filter(folder => folderIdSet.has(folder)), ...folderIds.filter(folder => !currentFolderOrder.has(folder))]
       const nextCollections = validNoteIds ? current.collections.map(collection => ({ ...collection, noteIds: collection.noteIds.filter(id => validNoteIds.has(id)) })) : current.collections
       const nextWorkspaces = validNoteIds ? current.workspaces.map(workspace => ({ ...workspace, selectedNoteId: validNoteIds.has(workspace.selectedNoteId) ? workspace.selectedNoteId : '', noteGridIds: workspace.noteGridIds.filter(id => validNoteIds.has(id)) })) : current.workspaces
@@ -2563,21 +2563,45 @@ function App() {
     noteRedoHistory.current = []
   }
 
+  function flushEditorBeforeNoteHistory() {
+    if (!selectedId) return
+    window.dispatchEvent(new CustomEvent<FlushNoteEditorDetail>(FLUSH_NOTE_EDITOR_EVENT, { detail: { noteId: selectedId } }))
+    commitContentPatch(selectedId)
+  }
+
+  function restoreNoteHistorySnapshot(snapshot: Note) {
+    const restored = copyNote(snapshot)
+    const current = notesRef.current.find(note => note.id === restored.id)
+    const body = restored.contentLoaded === false
+      ? noteBodiesRef.current.get(restored.id) ?? current?.content ?? restored.content
+      : restored.content
+    const timer = contentPatchTimers.current.get(restored.id)
+    if (timer !== undefined) window.clearTimeout(timer)
+    contentPatchTimers.current.delete(restored.id)
+    pendingContentPatches.current.delete(restored.id)
+    pendingContentPreviousBodies.current.delete(restored.id)
+    cacheNoteBody(restored.id, body)
+    const header = { ...restored, content: '', contentLoaded: false }
+    setNotes(currentNotes => currentNotes.map(note => note.id === restored.id ? header : note))
+  }
+
   function undoNoteChange() {
+    flushEditorBeforeNoteHistory()
     if (noteHistory.current.length < 2 || historyNoteId.current !== selectedId) return
     noteRedoHistory.current.push(noteHistory.current.pop()!)
     const previous = noteHistory.current.at(-1)
     if (!previous) return
-    setNotes(current => current.map(note => note.id === previous.id ? copyNote(previous) : note))
+    restoreNoteHistorySnapshot(previous)
     setSaved(false)
     setEditorRevision(value => value + 1)
   }
 
   function redoNoteChange() {
+    flushEditorBeforeNoteHistory()
     if (!noteRedoHistory.current.length || historyNoteId.current !== selectedId) return
     const next = noteRedoHistory.current.pop()!
     noteHistory.current.push(next)
-    setNotes(current => current.map(note => note.id === next.id ? copyNote(next) : note))
+    restoreNoteHistorySnapshot(next)
     setSaved(false)
     setEditorRevision(value => value + 1)
   }
@@ -3659,11 +3683,11 @@ function App() {
       if (!(target instanceof Element) || target.closest('[role="dialog"]') || !target.closest('.note-editor')) return
       if (!(event.metaKey || event.ctrlKey)) return
       const key = event.key.toLowerCase()
-      if (key === 'z' && !event.shiftKey && noteHistory.current.length > 1) {
+      if (key === 'z' && !event.shiftKey) {
         event.preventDefault()
         event.stopPropagation()
         undoNoteAction.current()
-      } else if ((key === 'y' || (key === 'z' && event.shiftKey)) && noteRedoHistory.current.length > 0) {
+      } else if (key === 'y' || (key === 'z' && event.shiftKey)) {
         event.preventDefault()
         event.stopPropagation()
         redoNoteAction.current()
