@@ -583,6 +583,15 @@ function toHexColor(value: string): string | undefined {
 }
 
 function moveElementBy(element: SVGElement, deltaX: number, deltaY: number) {
+  const isLabeledShape = element.tagName.toLowerCase() === 'g'
+    && Boolean(textShapeGroup(element))
+    && Boolean(element.querySelector(':scope > text[data-editor-label="true"]'))
+  if (isLabeledShape) {
+    const oldTransform = element.getAttribute('transform')
+    const translation = `translate(${rounded(deltaX)} ${rounded(deltaY)})`
+    element.setAttribute('transform', oldTransform ? `${translation} ${oldTransform}` : translation)
+    return
+  }
   ;(SVG(element) as any).dmove(deltaX, deltaY)
   const rawPenPoints = element.getAttribute('data-pen-points')
   if (rawPenPoints) {
@@ -1579,6 +1588,7 @@ export function VectorEditor({
   const eraserModeRef = useRef<'partial' | 'whole'>('partial')
   const [activePanel, setActivePanel] = useState<EditorPanel>('canvas')
   const [shapeLibraryOpen, setShapeLibraryOpen] = useState(false)
+  const [commentsPanelOpen, setCommentsPanelOpen] = useState(true)
   const [quickEditPanel, setQuickEditPanel] = useState<'shape' | 'color' | null>(null)
   const [quickColorTarget, setQuickColorTarget] = useState<'fill' | 'stroke'>('fill')
   const minimapDrag = useRef<{ pointerId: number; point: Point; viewBox: ViewBox } | null>(null)
@@ -5607,6 +5617,10 @@ export function VectorEditor({
                   return <button key={item.id} className={`tool-button ${tool === item.id ? 'selected' : ''} ${item.id === 'pen' ? 'bezier-tool-button' : ''}`} onClick={() => chooseTool(item.id)} title={item.label} aria-label={item.label} aria-pressed={tool === item.id}><Icon size={17} /></button>
                 })}
                 <span className="drawing-rail-divider" />
+                <button className={`tool-button drawing-comments-toggle ${commentsPanelOpen ? 'selected' : ''}`} onClick={() => setCommentsPanelOpen(open => !open)} title={commentsPanelOpen ? 'Ukryj panel i podgląd komentarzy' : 'Pokaż panel i podgląd komentarzy'} aria-label={`${commentsPanelOpen ? 'Ukryj' : 'Pokaż'} panel komentarzy`} aria-pressed={commentsPanelOpen}>
+                  <MessageSquare size={17} />
+                  {comments.length > 0 && <small>{comments.length}</small>}
+                </button>
                 <button className={`drawing-shapes-toggle ${shapeLibraryOpen ? 'selected' : ''}`} onClick={() => setShapeLibraryOpen(open => !open)} title="Pokaż lub ukryj kształty" aria-label="Kształty" aria-expanded={shapeLibraryOpen} aria-controls={shapeLibraryOpen ? 'drawing-shape-browser' : undefined}><Shapes size={17} /><span>Kształty</span></button>
               </div>
               {quickEditPanel && selectedIds.length > 0 && <section className="drawing-quick-edit-drawer" aria-label={quickEditPanel === 'color' ? 'Szybka edycja koloru' : 'Szybka edycja kształtu'}>
@@ -5647,9 +5661,9 @@ export function VectorEditor({
                 })}
               </div>}
             </aside>
-              <div className="drawing-canvas-area">
+            <div className="drawing-canvas-area">
               <div ref={mount} className="drawing-stage" data-infinite-canvas={infiniteCanvas ? 'true' : 'false'} />
-              {comments.map(comment => <div key={comment.id} className="drawing-comment-pin" style={{ left: `${(comment.x - viewBox.x) / viewBox.width * 100}%`, top: `${(comment.y - viewBox.y) / viewBox.height * 100}%` }}>
+              {commentsPanelOpen && comments.map(comment => <div key={comment.id} className="drawing-comment-pin" style={{ left: `${(comment.x - viewBox.x) / viewBox.width * 100}%`, top: `${(comment.y - viewBox.y) / viewBox.height * 100}%` }}>
                 <button onClick={() => setActiveCommentId(activeCommentId === comment.id ? null : comment.id)} title={comment.text} aria-label="Pokaż komentarz"><MessageSquare size={13} /></button>
                 {activeCommentId === comment.id && <div className="drawing-comment-popover">{comment.text}<button onClick={() => setComments(current => current.filter(item => item.id !== comment.id))}><X size={12} /></button></div>}
               </div>)}
@@ -5669,6 +5683,22 @@ export function VectorEditor({
                 <rect data-minimap-viewport="true" x={viewBox.x} y={viewBox.y} width={viewBox.width} height={viewBox.height} fill="#596fd81c" stroke="#5066d2" strokeWidth="2" vectorEffect="non-scaling-stroke" pointerEvents="all" style={{ cursor: 'move' }} />
               </svg><span>{miniObjects.length} elementów</span></div>}
             </div>
+            {commentsPanelOpen && <aside className="drawing-comments-panel" aria-label="Komentarze do notatki">
+              <header className="drawing-comments-panel-header">
+                <div><span className="drawing-comments-panel-icon"><MessageSquare size={15} /></span><div><strong>Komentarze</strong><small>{comments.length} {comments.length === 1 ? 'komentarz' : 'komentarzy'}</small></div></div>
+                <button className="tool-button" onClick={() => setCommentsPanelOpen(false)} aria-label="Ukryj panel komentarzy" title="Ukryj panel komentarzy"><X size={14} /></button>
+              </header>
+              <button className="button secondary drawing-comments-add" onClick={addComment}><MessageSquare size={14} />Dodaj komentarz</button>
+              <p className="drawing-comments-hint">Komentarze są przechowywane lokalnie dla tej notatki.</p>
+              <div className="drawing-comments-list">
+                {comments.length ? comments.map((comment, index) => <article className="drawing-comment-card" key={comment.id}>
+                  <button className={`drawing-comment-card-content ${activeCommentId === comment.id ? 'active' : ''}`} onClick={() => setActiveCommentId(activeCommentId === comment.id ? null : comment.id)} aria-pressed={activeCommentId === comment.id}>
+                    <span><MessageSquare size={12} />Komentarz {index + 1}</span><p>{comment.text}</p>
+                  </button>
+                  <button className="tool-button drawing-comment-delete" onClick={() => { setComments(current => current.filter(item => item.id !== comment.id)); if (activeCommentId === comment.id) setActiveCommentId(null) }} aria-label={`Usuń komentarz ${index + 1}`} title="Usuń komentarz"><Trash2 size={13} /></button>
+                </article>) : <div className="drawing-comments-empty"><MessageSquare size={20} /><strong>Brak komentarzy</strong><span>Dodaj pierwszy komentarz, aby zachować uwagę przy tej planszy.</span></div>}
+              </div>
+            </aside>}
           </div>
         </div>
         <footer className="modal-footer advanced-modal-footer"><p>Pióro: klikaj węzły, przeciągaj uchwyty; Enter kończy ścieżkę. Pędzel wygładza szkice · Ctrl+G grupuje · Ctrl+Shift+G rozgrupowuje</p><div><button className="button secondary" onClick={onClose}>Anuluj</button><button className="button primary" onClick={save}>Zapisz grafikę</button></div></footer>
