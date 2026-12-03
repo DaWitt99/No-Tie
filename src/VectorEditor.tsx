@@ -584,6 +584,24 @@ function toHexColor(value: string): string | undefined {
 
 function moveElementBy(element: SVGElement, deltaX: number, deltaY: number) {
   ;(SVG(element) as any).dmove(deltaX, deltaY)
+  const rawPenPoints = element.getAttribute('data-pen-points')
+  if (rawPenPoints) {
+    try {
+      const points = JSON.parse(rawPenPoints) as PenNode[]
+      if (Array.isArray(points)) {
+        const movedPoints = points.map(point => ({
+          ...point,
+          x: point.x + deltaX,
+          y: point.y + deltaY,
+          ...(point.incoming ? { incoming: { ...point.incoming, x: point.incoming.x + deltaX, y: point.incoming.y + deltaY } } : {}),
+          ...(point.outgoing ? { outgoing: { ...point.outgoing, x: point.outgoing.x + deltaX, y: point.outgoing.y + deltaY } } : {}),
+        }))
+        const isClosed = /z\s*$/i.test(element.getAttribute('d') ?? '')
+        element.setAttribute('data-pen-points', JSON.stringify(movedPoints))
+        element.setAttribute('d', `${penPath(movedPoints)}${isClosed ? ' Z' : ''}`)
+      }
+    } catch { /* The visible path can still move if its optional Bézier points are damaged. */ }
+  }
   const rawPointData = element.getAttribute('data-freehand-points')
   if (rawPointData) {
     try {
