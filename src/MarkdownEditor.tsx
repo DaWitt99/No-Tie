@@ -228,6 +228,19 @@ function markdownWarnings(markdown: string, notes: import('./types').Note[]): st
   return warnings
 }
 
+function updateNestedListMarkers(root: HTMLElement): void {
+  const lists = root.querySelectorAll<HTMLElement>('.milkdown ul, .milkdown ol')
+  for (const list of lists) {
+    const parentList = list.parentElement?.closest<HTMLElement>('.milkdown ul, .milkdown ol')
+    const parentDepth = parentList ? Number(parentList.dataset.noTieListDepth) || 1 : 0
+    const depth = parentDepth + 1
+    list.dataset.noTieListDepth = String(depth)
+    if (list.tagName === 'UL') {
+      list.dataset.noTieListMarker = depth % 2 === 1 ? 'disc' : 'circle'
+    }
+  }
+}
+
 function tablePositionAt(doc: import('@milkdown/kit/prose/model').Node, pos: number): number | undefined {
   try {
     const $pos = doc.resolve(Math.max(0, Math.min(pos, doc.content.size)))
@@ -413,6 +426,15 @@ export function MarkdownEditor({
       editorRef.current = null
       void editor.destroy()
     }
+  }, [noteId, revision, initialDocument, readOnly])
+
+  useEffect(() => {
+    const editorRoot = root.current
+    if (!editorRoot) return
+    updateNestedListMarkers(editorRoot)
+    const observer = new MutationObserver(() => updateNestedListMarkers(editorRoot))
+    observer.observe(editorRoot, { childList: true, subtree: true })
+    return () => observer.disconnect()
   }, [noteId, revision, initialDocument, readOnly])
 
   useEffect(() => {

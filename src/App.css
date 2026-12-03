@@ -365,6 +365,8 @@
 .markdown-editor .milkdown h2 { margin-top: 1.7em; font-size: 19px; }
 .markdown-editor .milkdown p { margin: 0 0 14px; }
 .markdown-editor .milkdown ul, .markdown-editor .milkdown ol { padding-left: 22px; }
+.markdown-editor .milkdown ul[data-no-tie-list-marker="disc"] { list-style-type: disc; }
+.markdown-editor .milkdown ul[data-no-tie-list-marker="circle"] { list-style-type: circle; }
 .markdown-editor .milkdown li { padding-left: 3px; }
 .markdown-editor .milkdown blockquote { margin: 18px 0; padding: 8px 15px; border-left: 3px solid #8d9ae7; border-radius: 0 7px 7px 0; color: #7d8498; background: #f7f8fd; }
 .markdown-editor .milkdown img { display: block; max-width: min(100%, 720px); max-height: 380px; margin: 20px 0; border: 1px solid #e8e9ef; border-radius: 12px; object-fit: contain; }
