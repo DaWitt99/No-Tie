@@ -25,6 +25,7 @@ import { listener, listenerCtx } from '@milkdown/kit/plugin/listener'
 import { clipboard } from '@milkdown/kit/plugin/clipboard'
 import { baseKeymap, toggleMark as toggleProseMark } from '@milkdown/kit/prose/commands'
 import { TextSelection } from '@milkdown/kit/prose/state'
+import { CellSelection } from '@milkdown/kit/prose/tables'
 import { splitListItem as splitListItemInList } from '@milkdown/kit/prose/schema-list'
 import type { EditorView } from '@milkdown/kit/prose/view'
 import { $useKeymap, getMarkdown, replaceRange } from '@milkdown/kit/utils'
@@ -41,6 +42,7 @@ type ContextMenuState = { left: number; top: number; opensLeft: boolean; opensUp
 type TableTarget = { tablePos: number; row: number; column: number; element: HTMLTableElement }
 type TableContextState = TableTarget & { left: number; top: number }
 type TableFilterState = { tablePos: number; column: number; value: string }
+type TableBackspaceStage = { phase: 'select-table' | 'delete-table'; doc: import('@milkdown/kit/prose/model').Node; selection: import('@milkdown/kit/prose/state').Selection; tablePos: number }
 type AssistPanel = 'outline' | 'find' | 'comments' | 'shortcuts' | 'validation' | null
 type ShortcutAction = 'find' | 'outline' | 'comments' | 'focus'
 type EditorShortcutMap = Record<ShortcutAction, string>
@@ -320,6 +322,7 @@ export function MarkdownEditor({
   const editorRef = useRef<Editor | null>(null)
   const contextRange = useRef({ from: 0, to: 0 })
   const selectedRange = useRef({ from: 0, to: 0 })
+  const tableBackspaceStage = useRef<TableBackspaceStage | null>(null)
   const onChangeRef = useRef(onChange)
   const onSelectionChangeRef = useRef(onSelectionChange)
   const onOpenNoteRef = useRef(onOpenNote)
@@ -372,6 +375,7 @@ export function MarkdownEditor({
 
   useEffect(() => {
     if (!root.current) return
+    tableBackspaceStage.current = null
     lastMarkdown.current = initialDocument.markdown
     const editor = Editor.make()
       .config(ctx => {
@@ -387,7 +391,11 @@ export function MarkdownEditor({
     void editor.create().then(() => {
       editorRef.current = editor
       const editorView = editor.ctx.get(editorViewCtx)
-      editorView.setProps({ editable: () => !readOnly })
+      editorView.setProps({
+        editable: () => !readOnly,
+        handleKeyDown: (view, event) => handleTableBoundaryBackspace(view, event),
+        handleDOMEvents: { mousedown: () => { tableBackspaceStage.current = null; return false } },
+      })
       editorView.dom.setAttribute('spellcheck', String(validationOptions.spelling))
       editorView.dom.setAttribute('aria-label', 'Treść notatki')
       editorView.dom.setAttribute('aria-readonly', String(readOnly))
@@ -401,6 +409,7 @@ export function MarkdownEditor({
       flushPendingMarkdownUpdate(false)
       if (assistUpdateTimer.current !== null) window.clearTimeout(assistUpdateTimer.current)
       assistUpdateTimer.current = null
+      tableBackspaceStage.current = null
       editorRef.current = null
       void editor.destroy()
     }
@@ -660,6 +669,70 @@ export function MarkdownEditor({
     const tablePos = position === undefined ? undefined : tablePositionAt(view.state.doc, position)
     if (tablePos === undefined) return null
     return { tablePos, row: Math.max(0, row), column: Math.max(0, column), element: table }
+  }
+
+  function handleTableBoundaryBackspace(view: EditorView, event: KeyboardEvent) {
+    if (readOnly) {
+      tableBackspaceStage.current = null
+      return false
+    }
+    if (event.key !== 'Backspace' || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) {
+      if (!['Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) tableBackspaceStage.current = null
+      return false
+    }
+
+    const state = view.state
+    const stage = tableBackspaceStage.current
+    if (stage && stage.doc === state.doc && state.selection.eq(stage.selection)) {
+      const table = state.doc.nodeAt(stage.tablePos)
+      if (!table || table.type.name !== 'table') {
+        tableBackspaceStage.current = null
+        return false
+      }
+      if (stage.phase === 'select-table') {
+        const firstCell = cellPositionAt(table, stage.tablePos, 0, 0)
+        const lastCell = cellPositionAt(table, stage.tablePos, table.childCount - 1, (table.lastChild?.childCount ?? 0) - 1)
+        if (firstCell === undefined || lastCell === undefined) {
+          tableBackspaceStage.current = null
+          return false
+        }
+        tableBackspaceStage.current = null
+        view.dispatch(state.tr.setSelection(CellSelection.create(state.doc, firstCell, lastCell)).scrollIntoView())
+        tableBackspaceStage.current = { phase: 'delete-table', doc: view.state.doc, selection: view.state.selection, tablePos: stage.tablePos }
+        return true
+      }
+
+      const paragraphType = state.schema.nodes.paragraph
+      const paragraph = paragraphType?.createAndFill()
+      if (!paragraph) {
+        tableBackspaceStage.current = null
+        return false
+      }
+      const transaction = state.tr.replaceWith(stage.tablePos, stage.tablePos + table.nodeSize, paragraph)
+      transaction.setSelection(TextSelection.near(transaction.doc.resolve(stage.tablePos + 1), 1)).scrollIntoView()
+      tableBackspaceStage.current = null
+      view.dispatch(transaction)
+      return true
+    }
+    tableBackspaceStage.current = null
+
+    const { selection, doc } = state
+    const $head = selection.$head
+    if (!selection.empty || $head.parent.type.name !== 'paragraph' || $head.parent.content.size !== 0 || $head.parentOffset !== 0) return false
+    const paragraphPos = $head.before($head.depth)
+    const table = doc.resolve(paragraphPos).nodeBefore
+    if (!table || table.type.name !== 'table') return false
+    const tablePos = paragraphPos - table.nodeSize
+    const lastCellPos = cellPositionAt(table, tablePos, table.childCount - 1, (table.lastChild?.childCount ?? 0) - 1)
+    const lastCell = lastCellPos === undefined ? null : doc.nodeAt(lastCellPos)
+    if (lastCellPos === undefined || !lastCell) return false
+
+    const transaction = state.tr.delete(paragraphPos, paragraphPos + $head.parent.nodeSize)
+    const caretPos = lastCellPos + lastCell.nodeSize - 2
+    transaction.setSelection(TextSelection.near(transaction.doc.resolve(caretPos), -1)).scrollIntoView()
+    view.dispatch(transaction)
+    tableBackspaceStage.current = { phase: 'select-table', doc: view.state.doc, selection: view.state.selection, tablePos }
+    return true
   }
 
   function filterStateFor(target: TableTarget) {

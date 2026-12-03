@@ -316,7 +316,7 @@
 .markdown-editor { min-height: 330px; color: #4a5368; font-size: 14px; line-height: 1.75; }
 .markdown-editor-canvas { min-height: inherit; }
 .markdown-editor .milkdown { min-height: 330px; }
-.markdown-assist { position: sticky; z-index: 12; top: 0; margin: 0 0 12px; background: #fff; }
+.markdown-assist { position: sticky; z-index: 12; top: -10px; margin: 0 0 12px; background: #fff; }
 .markdown-assist-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 5px; border: 1px solid #eceef3; border-radius: 8px; background: #fff; }
 .markdown-assist-toolbar button, .markdown-assist-actions button, .markdown-shortcut-row button, .markdown-comment-card > button:last-child { min-height: 27px; padding: 0 8px; border: 0; border-radius: 6px; color: #6f7890; background: #f6f7fa; font: inherit; font-size: 9px; cursor: pointer; }
 .markdown-assist-toolbar button:hover, .markdown-assist-toolbar button.active, .markdown-assist-actions button:hover, .markdown-shortcut-row button:hover, .markdown-comment-card > button:last-child:hover { color: #4b60c4; background: #eff1ff; }
