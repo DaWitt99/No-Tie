@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import type { CSSProperties } from 'react'
 import {
   Archive, ArrowLeft, ArrowRight, BarChart3, Bell, BookOpen, BookmarkPlus, Brain, CalendarDays, Check, CheckSquare2, ChevronDown, ChevronRight, ChevronUp, Clock3, Code2, Columns3, Command, Copy, Eye, FilePlus2, FileText, Folder, FolderHeart, Heart, History, Import, LayoutTemplate,
-  CircleHelp, Link2, LockKeyhole, LoaderCircle, Menu, MessageCircle, MoreVertical, Network, Paperclip, Palette, PanelLeft, Pencil, Plus, Puzzle, Repeat2, Search, Settings2, Sparkles, Star, Tag, ThumbsDown, ThumbsUp, Trash2, X,
+  CircleHelp, Link2, LockKeyhole, LoaderCircle, Menu, MessageCircle, MessageSquare, MoreVertical, Network, Paperclip, Palette, PanelLeft, Pencil, Plus, Puzzle, Repeat2, Search, Settings2, Sparkles, Star, Tag, ThumbsDown, ThumbsUp, Trash2, X,
 } from 'lucide-react'
 import type { ArchiveTransferProgress, ParsedArchive } from './archive'
 import { markdownToNote, starterAssets, starterNotes } from './content'
@@ -26,6 +26,7 @@ import { readFeatureFlags, type FeatureFlags, type FeatureId } from './features'
 import { dispatchAiReplaceSelection, dispatchWikiEmbedInsert, dispatchWikiLinkInsert, FLUSH_NOTE_EDITOR_EVENT, replaceWikiLinkTarget, type FlushNoteEditorDetail } from './wikiLinks'
 import { fileFingerprint } from './fileFingerprint'
 import { reviewFlashcard, type FlashcardGrade, type FlashcardReviewMeta } from './flashcards'
+import { readSharedComments, SharedCommentsPanel, type SharedComment } from './SharedCommentsPanel'
 import { VirtualizedList } from './VirtualizedList'
 import './App.css'
 
@@ -106,7 +107,7 @@ type NavigationSnapshot = {
   selectedId: string; activeFilter: Filter; activeReviewSessionId: string; showCreateNotePage: boolean
   createNoteInitialFolder: string; allNotesPreset: AllNotesPreset; allNotesFolderPreset: string
   noteGridEnabled: boolean; noteGridIds: string[]; editorMode: 'rendered' | 'source'
-  showMainSidebar: boolean; showFoldersPanel: boolean; showChat: boolean
+  showMainSidebar: boolean; showFoldersPanel: boolean; showChat: boolean; showSharedCommentsPanel: boolean
 }
 
 function folderParents(path: string): string[] {
@@ -464,6 +465,8 @@ function App() {
     return Number.isFinite(storedWidth) && storedWidth > 0 ? clampFolderPanelWidth(storedWidth, maxWidth) : clampFolderPanelWidth(DEFAULT_FOLDER_PANEL_WIDTH, maxWidth)
   })
   const [showChat, setShowChat] = useState(() => localStorage.getItem('no-tie-ollama-chat-open') === 'true')
+  const [showSharedCommentsPanel, setShowSharedCommentsPanel] = useState(() => localStorage.getItem('no-tie-shared-comments-open') === 'true')
+  const [sharedComments, setSharedComments] = useState<SharedComment[]>(readSharedComments)
   const [ollamaBaseUrl, setOllamaBaseUrl] = useState(() => localStorage.getItem('no-tie-ollama-url') || 'http://localhost:11434')
   const [ollamaModel, setOllamaModel] = useState(() => localStorage.getItem('no-tie-ollama-model') || '')
   const [embeddingModel, setEmbeddingModel] = useState(() => localStorage.getItem('no-tie-embedding-model') || 'nomic-embed-text')
@@ -602,6 +605,8 @@ function App() {
   }
 
   useEffect(() => { localStorage.setItem('no-tie-feature-modules', JSON.stringify(featureFlags)) }, [featureFlags])
+  useEffect(() => { localStorage.setItem('no-tie-shared-comments-open', String(showSharedCommentsPanel)) }, [showSharedCommentsPanel])
+  useEffect(() => { localStorage.setItem('no-tie-shared-comments', JSON.stringify(sharedComments)) }, [sharedComments])
   useEffect(() => { if (aiNoteTool !== 'flashcards') setAiNoteGeneratorMinimized(false) }, [aiNoteTool])
 
   function toggleFeature(id: FeatureId, enabled: boolean) {
@@ -1175,7 +1180,7 @@ function App() {
     return () => { cancelled = true }
   }, [ready, selectedNoteHeader?.id])
 
-  const navigationSnapshot = useMemo<NavigationSnapshot>(() => ({ selectedId, activeFilter, activeReviewSessionId, showCreateNotePage, createNoteInitialFolder, allNotesPreset, allNotesFolderPreset, noteGridEnabled, noteGridIds, editorMode, showMainSidebar, showFoldersPanel, showChat }), [selectedId, activeFilter, activeReviewSessionId, showCreateNotePage, createNoteInitialFolder, allNotesPreset, allNotesFolderPreset, noteGridEnabled, noteGridIds, editorMode, showMainSidebar, showFoldersPanel, showChat])
+  const navigationSnapshot = useMemo<NavigationSnapshot>(() => ({ selectedId, activeFilter, activeReviewSessionId, showCreateNotePage, createNoteInitialFolder, allNotesPreset, allNotesFolderPreset, noteGridEnabled, noteGridIds, editorMode, showMainSidebar, showFoldersPanel, showChat, showSharedCommentsPanel }), [selectedId, activeFilter, activeReviewSessionId, showCreateNotePage, createNoteInitialFolder, allNotesPreset, allNotesFolderPreset, noteGridEnabled, noteGridIds, editorMode, showMainSidebar, showFoldersPanel, showChat, showSharedCommentsPanel])
   useEffect(() => {
     if (!ready) return
     if (navigationRestorePending.current) { navigationRestorePending.current = false; return }
@@ -1205,6 +1210,7 @@ function App() {
     setShowFoldersPanel(snapshot.showFoldersPanel)
     localStorage.setItem('no-tie-folders-panel-visible', String(snapshot.showFoldersPanel))
     setShowChat(snapshot.showChat)
+    setShowSharedCommentsPanel(snapshot.showSharedCommentsPanel)
     setMobileDrawer('none')
   }
 
@@ -1222,7 +1228,7 @@ function App() {
       id: crypto.randomUUID(), name, selectedNoteId: selectedId,
       activeFilter, activeReviewSessionId, allNotesPreset, allNotesFolderPreset,
       noteGridEnabled, noteGridIds: [...noteGridIds].slice(0, MAX_NOTE_GRID_SIZE), editorMode,
-      showMainSidebar, showFoldersPanel, showChat, createdAt: Date.now(),
+      showMainSidebar, showFoldersPanel, showChat, showSharedCommentsPanel, createdAt: Date.now(),
     }
     setOrganizationSettings(current => ({ ...current, workspaces: [workspace, ...current.workspaces] }))
   }
@@ -1248,9 +1254,12 @@ function App() {
     const foldersVisible = workspace.showFoldersPanel ?? true
     setShowFoldersPanel(foldersVisible)
     setShowChat(workspace.showChat)
+    const sharedCommentsVisible = workspace.showSharedCommentsPanel === true
+    setShowSharedCommentsPanel(sharedCommentsVisible)
     localStorage.setItem('no-tie-main-sidebar-visible', String(workspace.showMainSidebar))
     localStorage.setItem('no-tie-folders-panel-visible', String(foldersVisible))
     localStorage.setItem('no-tie-ollama-chat-open', String(workspace.showChat))
+    localStorage.setItem('no-tie-shared-comments-open', String(sharedCommentsVisible))
   }
 
   function reorderNotes(sourceId: string, targetId: string) {
@@ -3118,6 +3127,14 @@ function App() {
     localStorage.setItem('no-tie-ollama-chat-open', 'false')
   }
 
+  function toggleSharedCommentsPanel() {
+    setShowSharedCommentsPanel(current => !current)
+  }
+
+  function closeSharedCommentsPanel() {
+    setShowSharedCommentsPanel(false)
+  }
+
   function toggleMainSidebar() {
     setShowMainSidebar(current => {
       const next = !current
@@ -3915,7 +3932,7 @@ function App() {
   }
 
   return (
-    <main className={`app-shell ${mobileDrawer !== 'none' ? 'drawer-open' : ''} ${entryDragVisual ? 'entry-dragging' : ''} ${showChat ? 'with-ollama-chat' : ''} ${showMainSidebar ? '' : 'sidebar-hidden'} ${showFoldersPanel ? '' : 'folders-panel-hidden'}`} style={{ '--folders-panel-width': `${showFoldersPanel ? Math.min(folderPanelWidth, maxFolderPanelWidth()) : 0}px` } as CSSProperties}>
+    <main className={`app-shell ${mobileDrawer !== 'none' ? 'drawer-open' : ''} ${entryDragVisual ? 'entry-dragging' : ''} ${showChat ? 'with-ollama-chat' : ''} ${showSharedCommentsPanel ? 'with-shared-comments' : ''} ${showMainSidebar ? '' : 'sidebar-hidden'} ${showFoldersPanel ? '' : 'folders-panel-hidden'}`} style={{ '--folders-panel-width': `${showFoldersPanel ? Math.min(folderPanelWidth, maxFolderPanelWidth()) : 0}px` } as CSSProperties}>
       {(showMainSidebar || mobileDrawer === 'sidebar') && <aside className={`sidebar ${mobileDrawer === 'sidebar' ? 'mobile-visible' : ''}`} onClickCapture={event => {
         const target = event.target
         if (target instanceof Element && target.closest('.nav-item, .folder-file-item')) setShowCreateNotePage(false)
@@ -4009,6 +4026,7 @@ function App() {
               <div className="topbar-dropdown-menu" role="group" aria-label="Panele">
                 <button type="button" onClick={event => { toggleSidebarPanel(); event.currentTarget.closest('details')?.removeAttribute('open') }}><PanelLeft size={15} /><span>{sidebarPanelIsVisible() ? 'Ukryj narzędzia' : 'Pokaż narzędzia'}</span>{sidebarPanelIsVisible() && <Check size={14} className="topbar-menu-check" />}</button>
                 <button type="button" onClick={event => { toggleFoldersPanelDrawer(); event.currentTarget.closest('details')?.removeAttribute('open') }}><Folder size={15} /><span>{foldersPanelIsVisible() ? 'Ukryj Foldery i pliki' : 'Pokaż Foldery i pliki'}</span>{foldersPanelIsVisible() && <Check size={14} className="topbar-menu-check" />}</button>
+                <button type="button" onClick={event => { toggleSharedCommentsPanel(); event.currentTarget.closest('details')?.removeAttribute('open') }}><MessageSquare size={15} /><span>{showSharedCommentsPanel ? 'Ukryj szybkie zapiski' : 'Pokaż szybkie zapiski'}</span>{showSharedCommentsPanel && <Check size={14} className="topbar-menu-check" />}</button>
               </div>
             </details>
           </div>
@@ -4144,13 +4162,14 @@ function App() {
         </Suspense>
       </section>
       {showChat && <Suspense fallback={<div className="chat-loading">Otwieram czat…</div>}><ChatPanel open baseUrl={ollamaBaseUrl} model={ollamaModel} note={selectedNote && aiCanAccessNote(selectedNote) ? selectedNote : undefined} notes={aiAccessibleNotes} assets={assets.filter(asset => aiAccessibleNoteIds.has(asset.noteId))} attachments={attachments.filter(attachment => aiAccessibleNoteIds.has(attachment.noteId) && (featureFlags.audioNotes || !attachment.mimeType.startsWith('audio/'))).map(attachment => featureFlags.attachmentIndex ? attachment : { ...attachment, extractedText: undefined })} preferences={aiPreferences} contextPickerEnabled={featureFlags.aiContextPicker} citationsEnabled={featureFlags.aiCitations} onOpenCitation={openCitation} onRunTask={runAiTask} onDiagnostic={saveAiDiagnostic} onRateOutput={rateAiOutput} onClose={closeChat} onOpenSettings={openOllamaSettings} /></Suspense>}
+      {showSharedCommentsPanel && <SharedCommentsPanel comments={sharedComments} onChange={setSharedComments} onClose={closeSharedCommentsPanel} />}
       <Suspense fallback={null}>
       {showHelp && <HelpDialog onClose={() => setShowHelp(false)} />}
       {showCommandPalette && <CommandPaletteDialog commands={paletteCommands} onClose={() => setShowCommandPalette(false)} />}
       {showWorkspaceLayouts && <WorkspaceLayoutsDialog layouts={organizationSettings.workspaces} onSave={saveWorkspaceLayout} onApply={applyWorkspaceLayout} onDelete={id => setOrganizationSettings(current => ({ ...current, workspaces: current.workspaces.filter(layout => layout.id !== id) }))} onClose={() => setShowWorkspaceLayouts(false)} />}
       {attachments.find(attachment => attachment.id === previewAttachmentId && (!attachment.mimeType.startsWith('audio/') || featureFlags.audioNotes)) && <AttachmentPreviewDialog attachment={attachments.find(attachment => attachment.id === previewAttachmentId)!} annotationsEnabled={featureFlags.pdfAnnotations} transcriptTimestampsEnabled={featureFlags.transcriptTimestamps} initialPage={previewAttachmentPage} initialQuote={previewAttachmentFragment} onSaveAnnotations={savePdfAnnotations} onSaveMetadata={saveAttachmentMetadataFields} onInsertDocumentLink={insertDocumentReference} onGenerateFlashcardsFromPage={featureFlags.aiFlashcards ? (attachment, page) => { const sourceNote = notes.find(note => note.id === attachment.noteId); if (!sourceNote || !aiCanAccessNote(sourceNote)) { setToast('Ograniczenia dostępu nie pozwalają AI czytać tego folderu.'); window.setTimeout(() => setToast(''), 3000); return } setFlashcardGenerationScope({ kind: 'pdf-page', noteId: attachment.noteId, attachmentId: attachment.id, page, label: `Strona ${page} · ${attachment.fileName}` }); setAiNoteTool('flashcards'); setPreviewAttachmentId('') } : undefined} onClose={() => setPreviewAttachmentId('')} />}
       {entryDragVisual && <div className="entry-drag-ghost" style={{ left: entryDragVisual.x, top: entryDragVisual.y }} aria-hidden="true"><div>{entryDragVisual.target.kind === 'folder' ? <Folder size={15} /> : <FileText size={15} />}<strong>{entryDragVisual.label}</strong></div><span>{entryDragVisual.gridSlotId ? 'Otwórz tu zamiast obecnej notatki' : entryDragVisual.dropFolder === null && entryDragVisual.canDropToGrid ? 'Upuść w polu siatki lub folderze' : entryDragVisual.dropFolder === null ? 'Upuść na folder' : entryDragVisual.dropFolder ? `Przenieś do: ${entryDragVisual.dropFolder}` : 'Przenieś do: Bez folderu'}</span></div>}
-      {showDrawing && selectedNote && <Suspense fallback={<div className="modal-backdrop"><div className="loading-screen">Otwieram edytor SVG…</div></div>}><VectorEditor asset={editingAsset} onClose={() => { setShowDrawing(false); setEditingAsset(undefined) }} onSave={svg => void saveDrawing(svg)} /></Suspense>}
+      {showDrawing && selectedNote && <Suspense fallback={<div className="modal-backdrop"><div className="loading-screen">Otwieram edytor SVG…</div></div>}><VectorEditor asset={editingAsset} sharedComments={sharedComments} onSharedCommentsChange={setSharedComments} onClose={() => { setShowDrawing(false); setEditingAsset(undefined) }} onSave={svg => void saveDrawing(svg)} /></Suspense>}
       {showReviewSessionDialog && <ReviewSessionDialog
         notes={notes}
         session={reviewSessions.find(session => session.id === editingReviewSessionId)}

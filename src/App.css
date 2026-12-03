@@ -9,7 +9,9 @@
   overflow: hidden;
   background: var(--canvas);
 }
+.app-shell.with-shared-comments { grid-template-columns: minmax(0, var(--tools-panel-width)) minmax(0, var(--folders-panel-width)) minmax(0, 1fr) minmax(0, 300px); }
 .app-shell.with-ollama-chat { grid-template-columns: minmax(0, var(--tools-panel-width)) minmax(0, var(--folders-panel-width)) minmax(0, 1fr) minmax(0, 340px); }
+.app-shell.with-ollama-chat.with-shared-comments { grid-template-columns: minmax(0, var(--tools-panel-width)) minmax(0, var(--folders-panel-width)) minmax(0, 1fr) minmax(0, 300px) minmax(0, 340px); }
 .app-shell.sidebar-hidden { --tools-panel-width: 0px; }
 .app-shell.folders-panel-hidden { --folders-panel-width: 0px; }
 .app-shell.sidebar-hidden .sidebar { display: none; }
@@ -17,7 +19,9 @@
 .sidebar { grid-column: 1; grid-row: 1; }
 .folder-panel { grid-column: 2; grid-row: 1; }
 .editor-panel { grid-column: 3; grid-row: 1; }
+.app-shell.with-shared-comments > .shared-comments-panel:not(.embedded) { grid-column: 4; grid-row: 1; }
 .app-shell.with-ollama-chat .ollama-chat-panel { grid-column: 4; grid-row: 1; }
+.app-shell.with-ollama-chat.with-shared-comments .ollama-chat-panel { grid-column: 5; grid-row: 1; }
 @media (min-width: 701px) {
   html.tauri-android .app-shell { padding-top: max(24px, env(safe-area-inset-top, 0px)); }
 }
@@ -606,8 +610,40 @@
 .entry-color-swatch { width: 17px; height: 17px; flex: 0 0 17px; border: 1px solid #1c24300f; border-radius: 50%; box-shadow: inset 0 0 0 2px #ffffff30; }
 .entry-color-dialog .folder-dialog-actions { margin-top: 8px; }
 .entry-color-dialog .folder-dialog-actions .button { font-size: 10px; }
-.ollama-chat-panel { display: none; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; border-left: 1px solid #e8eaf0; background: #fbfbfd; }
+.ollama-chat-panel, .shared-comments-panel:not(.embedded) { display: none; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; border-left: 1px solid #e8eaf0; background: #fbfbfd; }
 .app-shell.with-ollama-chat .ollama-chat-panel { display: flex; }
+.app-shell.with-shared-comments .shared-comments-panel:not(.embedded) { display: flex; }
+.shared-comments-header { display: flex; min-height: 58px; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 8px; padding: 0 13px; border-bottom: 1px solid #e8eaf0; background: #fff; }
+.shared-comments-identity { display: flex; min-width: 0; align-items: center; gap: 9px; }
+.shared-comments-mark { display: grid; width: 33px; height: 33px; flex: 0 0 33px; place-items: center; border: 1px solid #e5e8fc; border-radius: 10px; color: #6175d3; background: #f2f4ff; }
+.shared-comments-identity > div { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
+.shared-comments-identity strong { color: #30394e; font-size: 11px; font-weight: 700; }
+.shared-comments-identity small { overflow: hidden; color: #959baa; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.shared-comments-header-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; }
+.shared-comments-count { display: grid; min-width: 19px; height: 19px; place-items: center; border-radius: 999px; padding: 0 5px; color: #5d70ca; background: #f0f2ff; font-size: 9px; font-weight: 700; }
+.shared-comments-panel-body { display: flex; min-height: 0; flex: 1 1 auto; flex-direction: column; overflow: hidden; }
+.shared-comments-composer { display: flex; flex: 0 0 auto; flex-direction: column; gap: 7px; padding: 11px; border-bottom: 1px solid #e9eaf0; background: #fff; }
+.shared-comments-composer label { color: #68728a; font-size: 9px; font-weight: 650; }
+.shared-comments-composer textarea { min-height: 62px; max-height: 180px; resize: vertical; padding: 8px; border: 1px solid #e5e8f0; border-radius: 7px; color: #46516a; background: #fff; font: inherit; font-size: 10px; line-height: 1.5; }
+.shared-comments-composer > button { align-self: flex-end; min-height: 30px; font-size: 9px; }
+.shared-comments-list { display: flex; min-height: 0; flex: 1 1 auto; flex-direction: column; gap: 7px; overflow: auto; padding: 10px; scrollbar-width: thin; }
+.shared-comment-item { display: flex; min-width: 0; align-items: flex-start; gap: 4px; padding: 5px; border: 1px solid #e9ebf2; border-radius: 8px; background: #fff; }
+.shared-comment-item textarea { min-width: 0; min-height: 42px; flex: 1 1 auto; resize: vertical; padding: 5px; border: 0; border-radius: 5px; outline: 0; color: #4f5a70; background: transparent; font: inherit; font-size: 10px; line-height: 1.5; }
+.shared-comment-item textarea:focus { background: #f8f9ff; box-shadow: inset 0 0 0 1px #e6e9fb; }
+.shared-comment-delete { width: 27px; height: 27px; flex: 0 0 27px; }
+.shared-comment-delete:hover { color: #c65865; background: #fff0f1; }
+.shared-comments-empty { display: flex; min-height: 150px; flex: 1 0 auto; flex-direction: column; align-items: center; justify-content: center; gap: 7px; padding: 18px; color: #99a1b2; text-align: center; }
+.shared-comments-empty > svg { color: #8291df; }
+.shared-comments-empty strong { color: #5d6880; font-size: 10px; }
+.shared-comments-empty span { max-width: 230px; font-size: 9px; line-height: 1.5; }
+.shared-comments-panel.embedded { display: flex; width: auto; min-width: 0; min-height: 0; flex: 1 1 0; flex-direction: column; gap: 0; overflow: hidden; border: 0; border-top: 1px solid #edf0f5; border-radius: 0; background: transparent; box-shadow: none; }
+.shared-comments-panel.embedded .shared-comments-header { min-height: 45px; padding: 0 3px; border-bottom: 0; background: transparent; }
+.shared-comments-panel.embedded .shared-comments-mark { width: 27px; height: 27px; flex-basis: 27px; }
+.shared-comments-panel.embedded .shared-comments-composer { gap: 5px; padding: 6px 0; border: 0; background: transparent; }
+.shared-comments-panel.embedded .shared-comments-composer textarea { min-height: 48px; }
+.shared-comments-panel.embedded .shared-comments-list { gap: 5px; overflow-x: hidden; padding: 4px 1px 5px 0; }
+.shared-comments-panel.embedded .shared-comment-item textarea { font-size: 9px; }
+.shared-comments-panel.embedded .shared-comments-empty { min-height: 80px; padding: 8px; }
 .ollama-chat-header { display: flex; min-height: 58px; align-items: center; justify-content: space-between; gap: 8px; padding: 0 13px; border-bottom: 1px solid #e8eaf0; background: #fff; }
 .ollama-chat-identity { display: flex; min-width: 0; align-items: center; gap: 9px; }
 .ollama-chat-mark { display: grid; width: 33px; height: 33px; flex: 0 0 33px; place-items: center; border: 1px solid #e5e8fc; border-radius: 10px; color: #6175d3; background: #f2f4ff; }
@@ -1390,12 +1426,16 @@
 
 @media (max-width: 1400px) {
   .app-shell { --tools-panel-width: 252px; --folders-panel-width: clamp(180px, 16vw, 220px); }
+  .app-shell.with-shared-comments { grid-template-columns: minmax(0, var(--tools-panel-width)) minmax(0, var(--folders-panel-width)) minmax(250px, 1fr) minmax(250px, 290px); }
   .app-shell.with-ollama-chat { grid-template-columns: minmax(0, var(--tools-panel-width)) minmax(0, var(--folders-panel-width)) minmax(250px, 1fr) minmax(250px, 290px); }
+  .app-shell.with-ollama-chat.with-shared-comments { grid-template-columns: minmax(0, var(--tools-panel-width)) minmax(0, var(--folders-panel-width)) minmax(190px, 1fr) minmax(220px, 260px) minmax(220px, 260px); }
 }
 
 @media (max-width: 1100px) {
   .app-shell { --tools-panel-width: 252px; --folders-panel-width: 194px; }
+  .app-shell.with-shared-comments { --folders-panel-width: 174px; grid-template-columns: minmax(0, var(--tools-panel-width)) minmax(0, var(--folders-panel-width)) minmax(250px, 1fr) minmax(250px, 290px); }
   .app-shell.with-ollama-chat { --folders-panel-width: 174px; grid-template-columns: minmax(0, var(--tools-panel-width)) minmax(0, var(--folders-panel-width)) minmax(220px, 1fr) minmax(250px, 290px); }
+  .app-shell.with-ollama-chat.with-shared-comments { grid-template-columns: minmax(0, var(--tools-panel-width)) minmax(0, var(--folders-panel-width)) minmax(160px, 1fr) minmax(210px, 250px) minmax(210px, 250px); }
   .sidebar { padding-right: 11px; padding-left: 11px; }
   .editor-scroll { padding-right: 35px; padding-left: 35px; }
 }
@@ -1461,6 +1501,7 @@
   .note-grid-card { min-height: 350px; }
   .app-shell.with-ollama-chat .ollama-chat-panel { position: fixed; z-index: 63; inset: 0 0 0 auto; display: none; width: min(390px, 94vw); height: 100dvh; border-left: 1px solid #e8eaf0; box-shadow: -14px 0 45px #18223b2a; }
   .app-shell.with-ollama-chat .ollama-chat-panel.mobile-visible { display: flex; }
+  .app-shell.with-shared-comments .shared-comments-panel:not(.embedded) { position: fixed; z-index: 64; inset: 0 0 0 auto; display: flex; width: min(390px, 94vw); height: 100dvh; border-left: 1px solid #e8eaf0; box-shadow: -14px 0 45px #18223b2a; }
   .topbar { min-height: 52px; padding: 0 11px; }
   .breadcrumb { gap: 6px; font-size: 10px; }
   .topbar-actions { gap: 4px; }
@@ -2933,6 +2974,7 @@
   .editor-panel { position: relative; z-index: 1; width: 100%; height: 100dvh; min-height: 0; }
   .app-shell.with-ollama-chat .ollama-chat-panel { position: fixed; z-index: 63; inset: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px) auto; display: none; width: min(430px, 88vw); height: auto; border-left: 1px solid #e8eaf0; box-shadow: -14px 0 45px #18223b2a; }
   .app-shell.with-ollama-chat .ollama-chat-panel.mobile-visible { display: flex; }
+  .app-shell.with-shared-comments .shared-comments-panel:not(.embedded) { position: fixed; z-index: 64; inset: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px) auto; display: flex; width: min(430px, 88vw); height: auto; border-left: 1px solid #e8eaf0; box-shadow: -14px 0 45px #18223b2a; }
   .topbar { min-height: 54px; gap: 8px; padding-right: 14px; padding-left: 14px; }
   .topbar-start { gap: 8px; }
   .topbar-actions { gap: 5px; }
@@ -3057,7 +3099,7 @@
 .drawing-comments-panel-header .tool-button { width: 28px; height: 28px; }
 .drawing-comments-add { width: 100%; min-height: 32px; }
 .drawing-comments-hint { margin: -4px 0 0; color: #9298a7; font-size: 9px; line-height: 1.45; }
-.drawing-comments-list { display: flex; min-height: 0; flex: 1; flex-direction: column; gap: 6px; overflow: auto; padding: 1px 2px 2px 0; scrollbar-width: thin; }
+.drawing-comments-list { display: flex; min-height: 0; flex: 0 1 32%; max-height: 34%; flex-direction: column; gap: 6px; overflow: auto; padding: 1px 2px 2px 0; scrollbar-width: thin; }
 .drawing-comment-card { display: flex; min-width: 0; align-items: flex-start; gap: 3px; padding: 5px; border: 1px solid #eceef4; border-radius: 8px; background: #fcfcfe; }
 .drawing-comment-card-content { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 5px; padding: 4px; border: 0; border-radius: 5px; color: #46516a; background: transparent; text-align: left; cursor: pointer; }
 .drawing-comment-card-content:hover, .drawing-comment-card-content.active { color: #465bb9; background: #f2f4ff; }

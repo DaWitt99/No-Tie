@@ -155,6 +155,7 @@ export type SavedWorkspaceLayout = {
   showMainSidebar: boolean
   showFoldersPanel?: boolean
   showChat: boolean
+  showSharedCommentsPanel?: boolean
   createdAt: number
 }
 

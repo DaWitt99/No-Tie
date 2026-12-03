@@ -370,6 +370,7 @@ function normalizeOrganizationSettings(value: unknown): OrganizationSettings {
       showMainSidebar: layout.showMainSidebar !== false,
       showFoldersPanel: layout.showFoldersPanel !== false,
       showChat: layout.showChat === true,
+      showSharedCommentsPanel: layout.showSharedCommentsPanel === true,
       createdAt: typeof layout.createdAt === 'number' && Number.isFinite(layout.createdAt) ? layout.createdAt : Date.now(),
     }]
   }) : []

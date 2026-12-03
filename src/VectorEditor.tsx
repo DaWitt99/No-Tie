@@ -10,6 +10,7 @@ import type { NoteAsset } from './types'
 import { sanitizeSvg } from './content'
 import { shapeById, shapeCategories, shapeLibrary } from './shapeLibrary'
 import { findGeometrySnap, lassoIntersectsBox, outlineOpenStroke, pointInPolygon, reversePathData } from './svgEditorGeometry'
+import { SharedCommentsPanel, type SharedComment } from './SharedCommentsPanel'
 
 type Tool = 'select' | 'pan' | 'lasso' | 'eraser' | 'shapeBuilder' | 'rect' | 'roundRect' | 'ellipse' | 'line' | 'arrow' | 'polygon' | 'freehand' | 'text' | 'pen'
 type ArrowMode = 'end' | 'start' | 'both' | 'none'
@@ -1533,10 +1534,14 @@ function updateMarkerColor(stage: SVGSVGElement, element: SVGElement, color: str
 
 export function VectorEditor({
   asset,
+  sharedComments,
+  onSharedCommentsChange,
   onClose,
   onSave,
 }: {
   asset?: NoteAsset
+  sharedComments: SharedComment[]
+  onSharedCommentsChange: (comments: SharedComment[]) => void
   onClose: () => void
   onSave: (svg: string) => void
 }) {
@@ -5698,6 +5703,7 @@ export function VectorEditor({
                   <button className="tool-button drawing-comment-delete" onClick={() => { setComments(current => current.filter(item => item.id !== comment.id)); if (activeCommentId === comment.id) setActiveCommentId(null) }} aria-label={`Usuń komentarz ${index + 1}`} title="Usuń komentarz"><Trash2 size={13} /></button>
                 </article>) : <div className="drawing-comments-empty"><MessageSquare size={20} /><strong>Brak komentarzy</strong><span>Dodaj pierwszy komentarz, aby zachować uwagę przy tej planszy.</span></div>}
               </div>
+              <SharedCommentsPanel embedded comments={sharedComments} onChange={onSharedCommentsChange} />
             </aside>}
           </div>
         </div>
