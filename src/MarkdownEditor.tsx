@@ -184,6 +184,27 @@ function handleNoteTab(view: EditorView, event: KeyboardEvent, itemType: import(
   return true
 }
 
+function handleRootListBackspace(view: EditorView, event: KeyboardEvent, itemType: import('@milkdown/kit/prose/model').NodeType): boolean {
+  if (event.key !== 'Backspace' || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || !view.editable) return false
+  const { state } = view
+  const { selection } = state
+  if (!(selection instanceof TextSelection) || !selection.empty || selection.$head.parentOffset !== 0
+    || tablePositionAt(state.doc, selection.from) !== undefined) return false
+
+  const itemDepth = listItemDepthAt(selection.$head, itemType)
+  if (itemDepth < 0 || listDepthAt(selection.$head) !== 1 || selection.$head.index(itemDepth) !== 0) return false
+
+  event.preventDefault()
+  let transaction: import('@milkdown/kit/prose/state').Transaction | undefined
+  const lifted = liftListItem(itemType)(state, next => { transaction = next }, view)
+  if (!lifted || !transaction) return true
+  if (transaction.selection instanceof TextSelection && transaction.selection.$head.parent.isTextblock) {
+    transaction.setSelection(TextSelection.create(transaction.doc, transaction.selection.$head.start()))
+  }
+  view.dispatch(transaction.scrollIntoView())
+  return true
+}
+
 function nestedListMarkerDecorations(doc: import('@milkdown/kit/prose/model').Node): DecorationSet {
   const decorations: Decoration[] = []
   doc.descendants((node, pos) => {
@@ -508,6 +529,7 @@ export function MarkdownEditor({
         editable: () => !readOnly,
         handleKeyDown: (view, event) => {
           if (handleTableBoundaryBackspace(view, event)) return true
+          if (handleRootListBackspace(view, event, itemType)) return true
           return handleNoteTab(view, event, itemType)
         },
         handleDOMEvents: { mousedown: () => { tableBackspaceStage.current = null; return false } },
