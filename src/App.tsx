@@ -3,11 +3,10 @@ import { createPortal } from 'react-dom'
 import type { CSSProperties } from 'react'
 import {
   Archive, ArrowLeft, ArrowRight, BarChart3, Bell, BookOpen, BookmarkPlus, Brain, CalendarDays, Check, CheckSquare2, ChevronDown, ChevronRight, ChevronUp, Clock3, Code2, Columns3, Command, Copy, Eye, FilePlus2, FileText, Folder, FolderHeart, Heart, History, Import, LayoutTemplate,
-  CircleHelp, Link2, LockKeyhole, LoaderCircle, Menu, MessageCircle, MessageSquare, MoreVertical, Network, Paperclip, Palette, PanelLeft, Pencil, Plus, Puzzle, Repeat2, Search, Settings2, Sparkles, Star, Tag, ThumbsDown, ThumbsUp, Trash2, X,
+  CircleHelp, Link2, LoaderCircle, Menu, MessageCircle, MessageSquare, MoreVertical, Network, Paperclip, Palette, PanelLeft, Pencil, Plus, Puzzle, Repeat2, Search, Settings2, Sparkles, Star, Tag, ThumbsDown, ThumbsUp, Trash2, X,
 } from 'lucide-react'
 import type { ArchiveTransferProgress, ParsedArchive } from './archive'
 import { markdownToNote, starterAssets, starterNotes } from './content'
-import { AppLockDialog } from './AppLockDialog'
 import type { AllNotesPreset } from './AllNotesPage'
 import type { NoteWorkflowStatus } from './NoteBoardDialog'
 import type { FlashcardAiAction, FlashcardAiTaskNotice } from './FlashcardsPage'
@@ -370,9 +369,6 @@ function App() {
   const [showHelp, setShowHelp] = useState(false)
   const [featureFlags, setFeatureFlags] = useState<FeatureFlags>(() => readFeatureFlags())
   const [showFeatureManager, setShowFeatureManager] = useState(false)
-  const [showLockSetup, setShowLockSetup] = useState(false)
-  const [hasLockPin, setHasLockPin] = useState(() => Boolean(localStorage.getItem('no-tie-app-lock-hash')))
-  const [appLocked, setAppLocked] = useState(() => Boolean(localStorage.getItem('no-tie-app-lock-hash') && localStorage.getItem('no-tie-app-locked') === 'true'))
   const [selectedId, setSelectedId] = useState('')
   const [noteGridEnabled, setNoteGridEnabled] = useState(false)
   const [noteGridIds, setNoteGridIds] = useState<string[]>([])
@@ -605,6 +601,13 @@ function App() {
   }
 
   useEffect(() => { localStorage.setItem('no-tie-feature-modules', JSON.stringify(featureFlags)) }, [featureFlags])
+  useEffect(() => {
+    try {
+      localStorage.removeItem('no-tie-app-lock-salt')
+      localStorage.removeItem('no-tie-app-lock-hash')
+      localStorage.removeItem('no-tie-app-locked')
+    } catch { /* Browser storage may be disabled. */ }
+  }, [])
   useEffect(() => { localStorage.setItem('no-tie-shared-comments-open', String(showSharedCommentsPanel)) }, [showSharedCommentsPanel])
   useEffect(() => { localStorage.setItem('no-tie-shared-comments', JSON.stringify(sharedComments)) }, [sharedComments])
   useEffect(() => { if (aiNoteTool !== 'flashcards') setAiNoteGeneratorMinimized(false) }, [aiNoteTool])
@@ -620,63 +623,7 @@ function App() {
       if (id === 'audioNotes' && attachments.find(attachment => attachment.id === previewAttachmentId)?.mimeType.startsWith('audio/')) setPreviewAttachmentId('')
       if ((id === 'aiSummaries' && aiNoteTool === 'summary') || (id === 'aiTaskExtraction' && aiNoteTool === 'tasks') || (id === 'aiFlashcards' && (aiNoteTool === 'flashcards' || aiNoteTool === 'quiz'))) setAiNoteTool(null)
     }
-    if (id === 'appLock') {
-      if (!enabled) {
-        localStorage.setItem('no-tie-app-locked', 'false')
-        setAppLocked(false)
-        setShowLockSetup(false)
-      } else if (!hasLockPin) setShowLockSetup(true)
-    }
   }
-
-  async function configureAppLockPin(pin: string) {
-    const salt = crypto.randomUUID()
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${salt}:${pin}`))
-    const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
-    localStorage.setItem('no-tie-app-lock-salt', salt)
-    localStorage.setItem('no-tie-app-lock-hash', hash)
-    localStorage.setItem('no-tie-app-locked', 'false')
-    setHasLockPin(true)
-    setAppLocked(false)
-  }
-
-  async function unlockApp(pin: string) {
-    const salt = localStorage.getItem('no-tie-app-lock-salt')
-    const expected = localStorage.getItem('no-tie-app-lock-hash')
-    if (!salt || !expected) return false
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${salt}:${pin}`))
-    const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
-    if (hash !== expected) return false
-    localStorage.setItem('no-tie-app-locked', 'false')
-    setAppLocked(false)
-    return true
-  }
-
-  function lockApp() {
-    if (!featureFlags.appLock || !hasLockPin) return
-    localStorage.setItem('no-tie-app-locked', 'true')
-    setAppLocked(true)
-  }
-
-  useEffect(() => {
-    if (!featureFlags.appLock || !hasLockPin || appLocked) return
-    let timer = 0
-    const armTimer = () => {
-      window.clearTimeout(timer)
-      timer = window.setTimeout(lockApp, 5 * 60_000)
-    }
-    const onVisibilityChange = () => { if (document.visibilityState === 'hidden') lockApp(); else armTimer() }
-    window.addEventListener('pointerdown', armTimer)
-    window.addEventListener('keydown', armTimer)
-    document.addEventListener('visibilitychange', onVisibilityChange)
-    armTimer()
-    return () => {
-      window.clearTimeout(timer)
-      window.removeEventListener('pointerdown', armTimer)
-      window.removeEventListener('keydown', armTimer)
-      document.removeEventListener('visibilitychange', onVisibilityChange)
-    }
-  }, [featureFlags.appLock, hasLockPin, appLocked])
 
   useEffect(() => {
     let cancelled = false
@@ -3975,7 +3922,7 @@ function App() {
         </div>
         <div className="sidebar-bottom">
           <div className="offline-card"><span className="online-dot" /><div><strong>Dane lokalne</strong><span>{storageLocationLabel} · offline</span></div><Check size={15} /></div>
-          <div className="user-row"><div className="avatar">N</div><div><strong>Moje notatki</strong><span>Przestrzeń prywatna</span></div><div className="user-row-actions">{featureFlags.appLock && hasLockPin && <button type="button" className="sidebar-help-button" onClick={lockApp} title="Zablokuj aplikację" aria-label="Zablokuj aplikację"><LockKeyhole size={17} /></button>}<button type="button" className="sidebar-help-button" onClick={() => setShowFeatureManager(true)} title="Moduły aplikacji" aria-label="Otwórz moduły aplikacji"><Puzzle size={17} /></button><button type="button" className="sidebar-help-button" onClick={() => setShowHelp(true)} title="Instrukcja obsługi" aria-label="Otwórz instrukcję obsługi"><CircleHelp size={19} /></button></div></div>
+          <div className="user-row"><div className="avatar">N</div><div><strong>Moje notatki</strong><span>Przestrzeń prywatna</span></div><div className="user-row-actions"><button type="button" className="sidebar-help-button" onClick={() => setShowFeatureManager(true)} title="Moduły aplikacji" aria-label="Otwórz moduły aplikacji"><Puzzle size={17} /></button><button type="button" className="sidebar-help-button" onClick={() => setShowHelp(true)} title="Instrukcja obsługi" aria-label="Instrukcja obsługi"><CircleHelp size={19} /></button></div></div>
         </div>
       </aside>}
 
@@ -4223,9 +4170,7 @@ function App() {
       {selectedTextFlashcard && notes.find(note => note.id === selectedTextFlashcard.noteId) && <SelectedTextFlashcardDialog noteTitle={notes.find(note => note.id === selectedTextFlashcard.noteId)?.title ?? ''} selectedText={selectedTextFlashcard.text} onSave={(question, answer) => { createFlashcard(selectedTextFlashcard.noteId, question, answer); setSelectedTextFlashcard(null) }} onClose={() => setSelectedTextFlashcard(null)} />}
       {recoveryDraft && <div className="modal-backdrop recovery-backdrop" role="presentation"><section className="folder-dialog recovery-dialog" role="dialog" aria-modal="true" aria-labelledby="recovery-dialog-title"><div className="folder-dialog-mark"><History size={19} /></div><h2 id="recovery-dialog-title">Odzyskać niezapisane zmiany?</h2><p>W notatce <strong>„{recoveryDraft.note.title || 'Bez tytułu'}”</strong> znaleziono nowszą wersję roboczą z {new Intl.DateTimeFormat('pl-PL', { dateStyle: 'medium', timeStyle: 'short' }).format(recoveryDraft.capturedAt)}.</p><div className="folder-dialog-actions"><button type="button" className="button secondary" onClick={discardRecoveryDraft}>Odrzuć wersję roboczą</button><button type="button" className="button primary" onClick={() => void restoreRecoveryDraft()}>Odzyskaj zmiany</button></div></section></div>}
       {showNoteHistory && selectedNote && historyDialogNoteId === selectedNote.id && <NoteHistoryDialog note={selectedNote} attachments={currentAttachments} versions={noteVersions} loading={noteVersionsLoading} onRestore={restoreNoteVersion} onClose={closeNoteHistory} />}
-      {showFeatureManager && <FeatureManagerDialog features={featureFlags} onToggle={toggleFeature} onConfigureLock={() => setShowLockSetup(true)} onClose={() => setShowFeatureManager(false)} />}
-      {showLockSetup && featureFlags.appLock && <AppLockDialog mode="setup" onSetPin={configureAppLockPin} onUnlock={async () => false} onClose={() => setShowLockSetup(false)} />}
-      {appLocked && featureFlags.appLock && hasLockPin && <AppLockDialog mode="unlock" onSetPin={async () => {}} onUnlock={unlockApp} />}
+      {showFeatureManager && <FeatureManagerDialog features={featureFlags} onToggle={toggleFeature} onClose={() => setShowFeatureManager(false)} />}
       {showNoteReminder && selectedNote && featureFlags.noteReminders && <NoteReminderDialog note={selectedNote} onSave={value => setNoteReminder(selectedNote.id, value)} onClose={() => setShowNoteReminder(false)} />}
       {showDuplicateManager && featureFlags.duplicateManager && <DuplicateManagerDialog notes={notesWithAvailableContent} onOpen={id => { setShowDuplicateManager(false); openLinkedNote(id) }} onMerge={(targetId, sourceId) => void mergeDuplicateNotes(targetId, sourceId)} onClose={() => setShowDuplicateManager(false)} />}
       </Suspense>

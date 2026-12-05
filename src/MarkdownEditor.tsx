@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { commandsCtx, defaultValueCtx, editorViewCtx, Editor, rootCtx } from '@milkdown/kit/core'
 import { Fragment } from '@milkdown/kit/prose/model'
 import {
@@ -26,7 +26,7 @@ import { clipboard } from '@milkdown/kit/plugin/clipboard'
 import { baseKeymap, toggleMark as toggleProseMark } from '@milkdown/kit/prose/commands'
 import { Plugin, PluginKey, TextSelection } from '@milkdown/kit/prose/state'
 import { CellSelection } from '@milkdown/kit/prose/tables'
-import { splitListItem as splitListItemInList } from '@milkdown/kit/prose/schema-list'
+import { liftListItem, sinkListItem, splitListItem as splitListItemInList } from '@milkdown/kit/prose/schema-list'
 import { Decoration, DecorationSet, type EditorView } from '@milkdown/kit/prose/view'
 import { $prose, $useKeymap, getMarkdown, replaceRange } from '@milkdown/kit/utils'
 import { markdownForEditor, markdownFromEditor } from './content'
@@ -35,6 +35,7 @@ import { MarkdownTableMenu, type MarkdownTableAction } from './MarkdownTableMenu
 import { highlightSchema, markdownMarkupPlugins, noteCommentSchema, underlineSchema } from './markdownMarkup'
 import { applyTableColumnWidths, applyTableRowHeights, markdownWithTableColumnWidths, parseTableColumnWidths, parseTableRowHeights, stripTableWidthMetadata } from './markdownTableWidths'
 import { noteEmbedPlugins, refreshNoteEmbeds } from './noteEmbeds'
+import { DEFAULT_NOTE_APPEARANCE, useNoteAppearance } from './noteAppearance'
 import { AI_REPLACE_SELECTION_EVENT, FLUSH_NOTE_EDITOR_EVENT, WIKI_EMBED_INSERT_EVENT, WIKI_LINK_INSERT_EVENT, markdownToWikiLinks, wikiLinksToMarkdown, wikiNoteHref, wikiNoteTargetFromHref, type AiReplaceSelectionDetail, type FlushNoteEditorDetail, type WikiEmbedInsertDetail, type WikiLinkInsertDetail } from './wikiLinks'
 import type { NoteAsset, NoteAttachment } from './types'
 
@@ -43,7 +44,7 @@ type TableTarget = { tablePos: number; row: number; column: number; element: HTM
 type TableContextState = TableTarget & { left: number; top: number }
 type TableFilterState = { tablePos: number; column: number; value: string }
 type TableBackspaceStage = { phase: 'select-table' | 'delete-table'; doc: import('@milkdown/kit/prose/model').Node; selection: import('@milkdown/kit/prose/state').Selection; tablePos: number }
-type AssistPanel = 'outline' | 'find' | 'comments' | 'shortcuts' | 'validation' | null
+type AssistPanel = 'outline' | 'find' | 'comments' | 'shortcuts' | 'validation' | 'appearance' | null
 type ShortcutAction = 'find' | 'outline' | 'comments' | 'focus'
 type EditorShortcutMap = Record<ShortcutAction, string>
 type HeadingEntry = { id: string; level: number; text: string; pos: number }
@@ -106,6 +107,82 @@ const tableEnterKeymap = $useKeymap('tableEnterKeymap', {
     },
   },
 })
+
+function listDepthAt(position: import('@milkdown/kit/prose/model').ResolvedPos): number {
+  let depth = 0
+  for (let ancestor = 1; ancestor <= position.depth; ancestor++) {
+    const type = position.node(ancestor).type.name
+    if (type === 'bullet_list' || type === 'ordered_list') depth++
+  }
+  return depth
+}
+
+function listItemDepthAt(position: import('@milkdown/kit/prose/model').ResolvedPos, itemType: import('@milkdown/kit/prose/model').NodeType): number {
+  for (let depth = position.depth; depth > 0; depth--) {
+    if (position.node(depth).type === itemType) return depth
+  }
+  return -1
+}
+
+function startOfListItemLine(doc: import('@milkdown/kit/prose/model').Node, position: number, itemType: import('@milkdown/kit/prose/model').NodeType): number | undefined {
+  const resolved = doc.resolve(Math.max(0, Math.min(position + 1, doc.content.size)))
+  const itemDepth = listItemDepthAt(resolved, itemType)
+  if (itemDepth < 0) return undefined
+  const itemStart = resolved.before(itemDepth)
+  let textblockOffset: number | undefined
+  resolved.node(itemDepth).forEach((child, offset) => {
+    if (textblockOffset === undefined && child.isTextblock) textblockOffset = offset
+  })
+  return textblockOffset === undefined ? undefined : itemStart + 1 + textblockOffset + 1
+}
+
+function handleNoteTab(view: EditorView, event: KeyboardEvent, itemType: import('@milkdown/kit/prose/model').NodeType): boolean {
+  if (event.key !== 'Tab' || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || !view.editable) return false
+  const { state } = view
+  const selection = state.selection
+  if (!(selection instanceof TextSelection) || tablePositionAt(state.doc, selection.from) !== undefined) return false
+  event.preventDefault()
+
+  const itemDepth = listItemDepthAt(selection.$head, itemType)
+  if (itemDepth >= 0) {
+    const itemStart = selection.$head.before(itemDepth)
+    const listDepth = listDepthAt(selection.$head)
+    const baseState = selection.empty
+      ? state
+      : state.apply(state.tr.setSelection(TextSelection.create(state.doc, selection.head)))
+    let commandTransaction: import('@milkdown/kit/prose/state').Transaction | undefined
+    const command = event.shiftKey ? liftListItem(itemType) : sinkListItem(itemType)
+    const handled = command(baseState, transaction => { commandTransaction = transaction }, view)
+    if (!handled || !commandTransaction) return true
+
+    if (event.shiftKey && listDepth === 2) {
+      const mappedItemStart = commandTransaction.mapping.map(itemStart, 1)
+      const lineStart = startOfListItemLine(commandTransaction.doc, mappedItemStart, itemType)
+      if (lineStart !== undefined) commandTransaction.setSelection(TextSelection.create(commandTransaction.doc, lineStart))
+    }
+    view.dispatch(commandTransaction.scrollIntoView())
+    return true
+  }
+
+  const blockStart = selection.$head.start()
+  const blockText = selection.$head.parent.textContent
+  if (event.shiftKey) {
+    const leadingIndent = /^(?:\t| {1,2})/.exec(blockText)?.[0]
+    if (!leadingIndent) return true
+    const deleteTo = blockStart + leadingIndent.length
+    const cursor = selection.head >= deleteTo ? selection.head - leadingIndent.length : blockStart
+    const transaction = state.tr.delete(blockStart, deleteTo)
+    transaction.setSelection(TextSelection.create(transaction.doc, cursor))
+    view.dispatch(transaction.scrollIntoView())
+    return true
+  }
+
+  const cursor = selection.head
+  const transaction = state.tr.insertText('\t', cursor, cursor)
+  transaction.setSelection(TextSelection.create(transaction.doc, cursor + 1))
+  view.dispatch(transaction.scrollIntoView())
+  return true
+}
 
 function nestedListMarkerDecorations(doc: import('@milkdown/kit/prose/model').Node): DecorationSet {
   const decorations: Decoration[] = []
@@ -387,6 +464,7 @@ export function MarkdownEditor({
   const [shortcuts, setShortcuts] = useState<EditorShortcutMap>(readShortcuts)
   const [capturingShortcut, setCapturingShortcut] = useState<ShortcutAction | null>(null)
   const [validationOptions, setValidationOptions] = useState(readValidationOptions)
+  const [noteAppearance, setNoteAppearance] = useNoteAppearance()
   const [focusMode, setFocusMode] = useState(false)
   const [initialDocument] = useState(() => ({ markdown, assets, attachments }))
   const lastMarkdown = useRef(initialDocument.markdown)
@@ -424,10 +502,14 @@ export function MarkdownEditor({
       .use([...commonmark, columnResizingPlugin, ...gfm, clipboard, ...shiftEnterAsEnterKeymap, ...tableEnterKeymap, nestedListMarkers, ...markdownMarkupPlugins, ...noteEmbedPlugins, listener])
     void editor.create().then(() => {
       editorRef.current = editor
+      const itemType = listItemSchema.type(editor.ctx)
       const editorView = editor.ctx.get(editorViewCtx)
       editorView.setProps({
         editable: () => !readOnly,
-        handleKeyDown: (view, event) => handleTableBoundaryBackspace(view, event),
+        handleKeyDown: (view, event) => {
+          if (handleTableBoundaryBackspace(view, event)) return true
+          return handleNoteTab(view, event, itemType)
+        },
         handleDOMEvents: { mousedown: () => { tableBackspaceStage.current = null; return false } },
       })
       editorView.dom.setAttribute('spellcheck', String(validationOptions.spelling))
@@ -1395,9 +1477,16 @@ export function MarkdownEditor({
     ? textMatches(editorRef.current.ctx.get(editorViewCtx).state.doc, findText)
     : []
   const currentMarkdownWarnings = assistPanel === 'validation' && validationOptions.markdown ? markdownWarnings(markdown, notes) : []
+  const appearanceStyle = {
+    '--note-text-size': `${noteAppearance.fontSize}px`,
+    '--note-line-height': `${noteAppearance.lineHeight}`,
+    '--note-list-indent': `${noteAppearance.listIndent}px`,
+    '--note-paragraph-spacing': `${noteAppearance.paragraphSpacing}px`,
+  } as CSSProperties
 
   return <div
     className="markdown-editor"
+    style={appearanceStyle}
     aria-label="Treść notatki"
     aria-readonly={readOnly}
     onPointerDown={readOnly ? undefined : startRowResize}
@@ -1416,6 +1505,7 @@ export function MarkdownEditor({
           setAssistPanel(current => current === 'comments' ? null : 'comments')
         }}>Komentarze{comments.length ? ` · ${comments.filter(comment => !comment.resolved).length}` : ''}</button>
         <button type="button" className={assistPanel === 'validation' ? 'active' : ''} onClick={() => setAssistPanel(current => current === 'validation' ? null : 'validation')}>Sprawdzanie</button>
+        <button type="button" className={assistPanel === 'appearance' ? 'active' : ''} onClick={() => setAssistPanel(current => current === 'appearance' ? null : 'appearance')}>Wygląd</button>
         <button type="button" className={assistPanel === 'shortcuts' ? 'active' : ''} onClick={() => setAssistPanel(current => current === 'shortcuts' ? null : 'shortcuts')}>Skróty</button>
         <button type="button" className={`markdown-focus-toggle ${focusMode ? 'active' : ''}`} onClick={() => setFocusMode(value => !value)}>{focusMode ? 'Wyjdź ze skupienia' : 'Tryb skupienia'}</button>
       </div>
@@ -1456,6 +1546,14 @@ export function MarkdownEditor({
         <label><input type="checkbox" checked={validationOptions.spelling} onChange={event => setValidationOptions(current => ({ ...current, spelling: event.target.checked }))} />Sprawdzanie pisowni systemu</label>
         <label><input type="checkbox" checked={validationOptions.markdown} onChange={event => setValidationOptions(current => ({ ...current, markdown: event.target.checked }))} />Kontroluj składnię Markdown i linki</label>
         {validationOptions.markdown && <ul>{currentMarkdownWarnings.map((warning, index) => <li key={`${warning}:${index}`} className={warning.startsWith('Nie znaleziono problemów') ? 'is-valid' : ''}>{warning}</li>)}</ul>}
+      </section>}
+      {assistPanel === 'appearance' && <section className="markdown-assist-panel markdown-appearance-panel" aria-label="Wygląd notatek">
+        <strong>Wygląd wspólny dla wszystkich notatek</strong>
+        <label><span>Rozmiar tekstu <output>{noteAppearance.fontSize} px</output></span><input type="range" min="12" max="24" step="1" value={noteAppearance.fontSize} onChange={event => setNoteAppearance({ fontSize: Number(event.target.value) })} /></label>
+        <label><span>Interlinia <output>{noteAppearance.lineHeight.toFixed(2)}</output></span><input type="range" min="1.2" max="2.2" step="0.05" value={noteAppearance.lineHeight} onChange={event => setNoteAppearance({ lineHeight: Number(event.target.value) })} /></label>
+        <label><span>Wcięcie listy <output>{noteAppearance.listIndent} px</output></span><input type="range" min="14" max="52" step="2" value={noteAppearance.listIndent} onChange={event => setNoteAppearance({ listIndent: Number(event.target.value) })} /></label>
+        <label><span>Odstęp akapitu <output>{noteAppearance.paragraphSpacing} px</output></span><input type="range" min="0" max="32" step="2" value={noteAppearance.paragraphSpacing} onChange={event => setNoteAppearance({ paragraphSpacing: Number(event.target.value) })} /></label>
+        <button type="button" className="markdown-appearance-reset" onClick={() => setNoteAppearance(DEFAULT_NOTE_APPEARANCE)}>Przywróć ustawienia domyślne</button>
       </section>}
     </div>}
     <div className="markdown-editor-canvas" ref={root} />

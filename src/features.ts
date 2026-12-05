@@ -1,5 +1,4 @@
 export const featureModules = [
-  { id: 'appLock', title: 'Blokada aplikacji', description: 'PIN i blokada po bezczynności.' },
   { id: 'semanticSearch', title: 'Wyszukiwanie semantyczne', description: 'Dopasowuje znaczenie zapytania do treści notatek.' },
   { id: 'advancedQuery', title: 'Zaawansowane zapytania', description: 'Operatory logiczne, daty i typy załączników.' },
   { id: 'smartFolders', title: 'Inteligentne foldery', description: 'Wirtualne foldery z zapisanych zapytań.' },

@@ -1,10 +1,9 @@
 import { Puzzle, X } from 'lucide-react'
 import { featureModules, type FeatureFlags, type FeatureId } from './features'
 
-export function FeatureManagerDialog({ features, onToggle, onConfigureLock, onClose }: {
+export function FeatureManagerDialog({ features, onToggle, onClose }: {
   features: FeatureFlags
   onToggle: (id: FeatureId, enabled: boolean) => void
-  onConfigureLock: () => void
   onClose: () => void
 }) {
   return <div className="modal-backdrop feature-manager-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
@@ -14,7 +13,6 @@ export function FeatureManagerDialog({ features, onToggle, onConfigureLock, onCl
         <span><strong>{feature.title}</strong><small>{feature.description}</small></span>
         <input type="checkbox" checked={features[feature.id]} onChange={event => onToggle(feature.id, event.target.checked)} aria-label={`${features[feature.id] ? 'Wyłącz' : 'Włącz'}: ${feature.title}`} />
       </label>)}</div>
-      {features.appLock && <button type="button" className="button secondary feature-lock-configure" onClick={onConfigureLock}>Ustaw PIN blokady</button>}
       <footer>Ustawienia modułów dotyczą tego urządzenia.</footer>
     </section>
   </div>

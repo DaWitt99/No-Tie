@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react'
 import { MarkdownContextMenu, type MarkdownMenuAction, type MarkdownNoteAction } from './MarkdownContextMenu'
 import { AI_REPLACE_SELECTION_EVENT, FLUSH_NOTE_EDITOR_EVENT, WIKI_EMBED_INSERT_EVENT, WIKI_LINK_INSERT_EVENT, type AiReplaceSelectionDetail, type FlushNoteEditorDetail, type WikiEmbedInsertDetail, type WikiLinkInsertDetail } from './wikiLinks'
+import { useNoteAppearance } from './noteAppearance'
 
 type ContextMenuPosition = { left: number; top: number; opensLeft: boolean; opensUp: boolean }
 
@@ -67,6 +68,7 @@ export function MarkdownSourceEditor({
   const emittedMarkdown = useRef(new Set<string>())
   const [contextMenu, setContextMenu] = useState<ContextMenuPosition | null>(null)
   const [focusMode, setFocusMode] = useState(false)
+  const [noteAppearance] = useNoteAppearance()
   const [spellChecking, setSpellChecking] = useState(() => {
     try { return JSON.parse(localStorage.getItem('no-tie-editor-validation') || '{}').spelling !== false }
     catch { return true }
@@ -314,7 +316,14 @@ export function MarkdownSourceEditor({
     }
   }
 
-  return <div className="markdown-source-editor-wrap">
+  const appearanceStyle = {
+    '--note-text-size': `${noteAppearance.fontSize}px`,
+    '--note-line-height': `${noteAppearance.lineHeight}`,
+    '--note-list-indent': `${noteAppearance.listIndent}px`,
+    '--note-paragraph-spacing': `${noteAppearance.paragraphSpacing}px`,
+  } as CSSProperties
+
+  return <div className="markdown-source-editor-wrap" style={appearanceStyle}>
     <div className="markdown-source-toolbar"><span>Markdown źródłowy</span><label><input type="checkbox" checked={spellChecking} onChange={event => {
       const spelling = event.target.checked
       setSpellChecking(spelling)
@@ -329,6 +338,34 @@ export function MarkdownSourceEditor({
       aria-label="Surowy tekst Markdown"
       spellCheck={spellChecking}
       value={draft}
+      style={{ fontSize: `${noteAppearance.fontSize}px`, lineHeight: noteAppearance.lineHeight, tabSize: Math.max(2, Math.round(noteAppearance.listIndent / 8)) }}
+      onKeyDown={event => {
+        if (event.key !== 'Tab' || event.ctrlKey || event.metaKey || event.altKey) return
+        event.preventDefault()
+        const input = event.currentTarget
+        const value = input.value
+        const active = input.selectionDirection === 'backward' ? input.selectionStart : input.selectionEnd
+        const lineStart = value.lastIndexOf('\n', Math.max(-1, active - 1)) + 1
+        let next: string
+        let cursor: number
+        if (event.shiftKey) {
+          const indentation = /^(?:\t| {1,2})/.exec(value.slice(lineStart))?.[0]
+          if (!indentation) return
+          const remainingLine = value.slice(lineStart + indentation.length).split('\n', 1)[0]
+          const removedLastListIndent = !/^[\t ]/.test(remainingLine) && /^(?:[-+*]|\d+[.)])\s/.test(remainingLine)
+          next = `${value.slice(0, lineStart)}${value.slice(lineStart + indentation.length)}`
+          cursor = removedLastListIndent ? lineStart : active >= lineStart + indentation.length ? active - indentation.length : lineStart
+        } else {
+          next = `${value.slice(0, lineStart)}\t${value.slice(lineStart)}`
+          cursor = active >= lineStart ? active + 1 : lineStart + 1
+        }
+        updateDraft(next)
+        selectionRange.current = { from: cursor, to: cursor }
+        onSelectionChangeRef.current('')
+        requestAnimationFrame(() => {
+          if (textareaRef.current === input) input.setSelectionRange(cursor, cursor)
+        })
+      }}
       onBlur={flushPendingChange}
       onContextMenu={showContextMenu}
       onSelect={event => {

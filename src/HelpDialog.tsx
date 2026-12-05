@@ -26,16 +26,14 @@ const helpSections: HelpSection[] = [
   },
   {
     id: 'modules',
-    title: 'Moduły aplikacji i blokada PIN',
+    title: 'Moduły aplikacji',
     summary: 'Moduły można włączać i wyłączać osobno. Wyłączenie chowa powiązane narzędzia, ale nie kasuje notatek ani załączników.',
     steps: [
       'Otwórz „Moduły aplikacji” w lewym panelu i użyj przełączników przy nazwach funkcji.',
       'Po wyłączeniu notatek audio nagrania i transkrypcje pozostają zapisane, ale nie pojawiają się w panelu załączników, wyszukiwaniu ani kontekście czatu.',
       'Ustawienia modułów są lokalne dla tego urządzenia i nie zmieniają zawartości eksportowanych notatek.',
-      'Włącz „Blokadę aplikacji”, ustaw PIN i użyj ikony kłódki w lewym dolnym panelu, aby zablokować aplikację. Blokada uruchamia się też po pięciu minutach bezczynności lub ukryciu aplikacji.',
     ],
-    tip: 'PIN ogranicza dostęp do interfejsu. Pliki na dysku nie są przez niego szyfrowane.',
-    keywords: 'moduły plugin wtyczki wyłącz przełącznik ustawienia blokada pin bezpieczeństwo',
+    keywords: 'moduły plugin wtyczki wyłącz przełącznik ustawienia funkcje',
   },
   {
     id: 'library',

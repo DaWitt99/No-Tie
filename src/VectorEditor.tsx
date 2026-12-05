@@ -28,6 +28,7 @@ type Interaction =
   | { type: 'connect'; line: SVGLineElement; id: string; side: 'start' | 'end'; x: number; y: number; moved: boolean }
   | { type: 'move'; ids: string[]; elements: SVGElement[]; others: Box[]; startX: number; startY: number; lastX: number; lastY: number; bounds: Box; moved: boolean }
   | { type: 'resize'; ids: string[]; targets: { element: SVGElement; source: SVGElement; box: Box }[]; startBounds: Box; handle: ResizeHandle; moved: boolean }
+  | { type: 'rotate'; ids: string[]; targets: { element: SVGElement; source: SVGElement }[]; center: Point; startAngle: number; moved: boolean }
   | { type: 'pen-node'; element: SVGPathElement; index: number; indices: number[]; handle: 'anchor' | 'incoming' | 'outgoing'; points: PenNode[]; moved: boolean }
   | { type: 'lasso'; points: Point[]; additive: boolean; initialIds: string[]; moved: boolean }
   | { type: 'gradient-handle'; element: SVGElement; gradient: SVGLinearGradientElement; index: 0 | 1 | 2; bounds: Box; moved: boolean }
@@ -182,6 +183,27 @@ function freehandPathData(element: SVGElement, groups: Point[][], fallbackWidth:
   return groups.filter(group => group.length > 0).map(group => pressureStrokeElement
     ? pressureStroke(group, width, Number.isFinite(pressureSensitivity) ? pressureSensitivity : DEFAULT_STYLUS_PROFILE.pressureSensitivity, Number.isFinite(tiltSensitivity) ? tiltSensitivity : DEFAULT_STYLUS_PROFILE.tiltSensitivity)
     : smoothStroke(group, Number.isFinite(smoothing) ? smoothing : fallbackSmoothing)).join(' ')
+}
+
+function cloneFreehandObjectPath(object: SVGElement, stroke: SVGElement): { object: SVGElement; stroke: SVGElement } {
+  const objectClone = object.cloneNode(false) as SVGElement
+  if (object === stroke) return { object: objectClone, stroke: objectClone }
+
+  const path: Element[] = []
+  let current: Element | null = stroke
+  while (current && current !== object) {
+    path.push(current)
+    current = current.parentElement
+  }
+  if (current !== object) throw new Error('Freehand stroke is outside its SVG object')
+
+  let cloneParent: SVGElement = objectClone
+  path.reverse().forEach(original => {
+    const childClone = original.cloneNode(false) as SVGElement
+    cloneParent.append(childClone)
+    cloneParent = childClone
+  })
+  return { object: objectClone, stroke: cloneParent }
 }
 
 function penPath(points: PenNode[]): string {
@@ -707,6 +729,66 @@ function getBox(element: SVGElement): Box | undefined {
   }
 }
 
+function matrixBetweenStageAndElement(stage: SVGSVGElement, element: SVGGraphicsElement): DOMMatrix | undefined {
+  try {
+    const stageMatrix = stage.getScreenCTM()
+    const elementMatrix = element.getScreenCTM()
+    if (stageMatrix && elementMatrix) return stageMatrix.inverse().multiply(elementMatrix)
+  } catch { /* Fall back to an untransformed coordinate space. */ }
+  return undefined
+}
+
+function formatMatrix(matrix: DOMMatrix): string {
+  const value = (number: number) => `${Number(number.toFixed(6))}`
+  return `matrix(${value(matrix.a)} ${value(matrix.b)} ${value(matrix.c)} ${value(matrix.d)} ${value(matrix.e)} ${value(matrix.f)})`
+}
+
+function boxMapping(from: Box, to: Box): DOMMatrix {
+  const scaleX = from.width > 0 ? to.width / from.width : 1
+  const scaleY = from.height > 0 ? to.height / from.height : 1
+  return new DOMMatrix([
+    scaleX, 0, 0, scaleY,
+    to.x - from.x * scaleX,
+    to.y - from.y * scaleY,
+  ])
+}
+
+function matrixInElementParent(stage: SVGSVGElement, element: SVGGraphicsElement, stageMatrix: DOMMatrix): DOMMatrix {
+  const parent = element.parentElement
+  if (!(parent instanceof SVGGraphicsElement)) return stageMatrix
+  const parentToStage = matrixBetweenStageAndElement(stage, parent)
+  if (!parentToStage) return stageMatrix
+  try { return parentToStage.inverse().multiply(stageMatrix).multiply(parentToStage) }
+  catch { return stageMatrix }
+}
+
+function pointFromStageToElement(stage: SVGSVGElement, element: SVGGraphicsElement, point: Point): Point {
+  try {
+    const stageMatrix = stage.getScreenCTM()
+    const elementMatrix = element.getScreenCTM()
+    if (stageMatrix && elementMatrix) {
+      const stageToElement = elementMatrix.inverse().multiply(stageMatrix)
+      const transformed = new DOMPoint(point.x, point.y).matrixTransform(stageToElement)
+      if (Number.isFinite(transformed.x) && Number.isFinite(transformed.y)) return { x: transformed.x, y: transformed.y }
+    }
+  } catch { /* Use stage coordinates if an SVG transform cannot be inverted. */ }
+  return point
+}
+
+function elementScaleInStage(stage: SVGSVGElement, element: SVGGraphicsElement): number {
+  try {
+    const stageMatrix = stage.getScreenCTM()
+    const elementMatrix = element.getScreenCTM()
+    if (stageMatrix && elementMatrix) {
+      const matrix = stageMatrix.inverse().multiply(elementMatrix)
+      const scaleX = Math.hypot(matrix.a, matrix.b)
+      const scaleY = Math.hypot(matrix.c, matrix.d)
+      return Math.sqrt(Math.max(.0001, scaleX * scaleY))
+    }
+  } catch { /* Use an unscaled coordinate space if the SVG transform is unavailable. */ }
+  return 1
+}
+
 function unionBoxes(boxes: (Box | undefined)[]): Box | undefined {
   const valid = boxes.filter((box): box is Box => Boolean(box))
   if (!valid.length) return undefined
@@ -719,6 +801,20 @@ function unionBoxes(boxes: (Box | undefined)[]): Box | undefined {
 
 function textShapeGroup(parent: SVGElement): SVGGElement | undefined {
   return parent.querySelector<SVGGElement>(':scope > g[data-editor-shape="true"]') ?? undefined
+}
+
+function resizeGeometry(parent: SVGElement): SVGElement {
+  return textShapeGroup(parent) ?? parent
+}
+
+function resizeBounds(parent: SVGElement): Box | undefined {
+  return getBox(resizeGeometry(parent))
+}
+
+function isCircleGeometry(element: SVGElement): boolean {
+  const geometry = resizeGeometry(element)
+  if (geometry.tagName.toLowerCase() === 'circle') return true
+  return geometry.children.length === 1 && geometry.firstElementChild?.tagName.toLowerCase() === 'circle'
 }
 
 function textShapeBounds(parent: SVGElement): Box | undefined {
@@ -855,8 +951,11 @@ function growTextShape(shape: SVGGElement, label: SVGTextElement) {
   if (scale <= 1.01) return
   const centerX = shapeBounds.x + shapeBounds.width / 2
   const centerY = shapeBounds.y + shapeBounds.height / 2
+  const stage = shape.ownerSVGElement
+  const parent = shape.parentElement as SVGGraphicsElement | null
+  const center = stage && parent ? pointFromStageToElement(stage, parent, { x: centerX, y: centerY }) : { x: centerX, y: centerY }
   const oldTransform = shape.getAttribute('transform')
-  shape.setAttribute('transform', `translate(${rounded(centerX)} ${rounded(centerY)}) scale(${rounded(scale)}) translate(${rounded(-centerX)} ${rounded(-centerY)})${oldTransform ? ` ${oldTransform}` : ''}`)
+  shape.setAttribute('transform', `translate(${rounded(center.x)} ${rounded(center.y)}) scale(${rounded(scale)}) translate(${rounded(-center.x)} ${rounded(-center.y)})${oldTransform ? ` ${oldTransform}` : ''}`)
 }
 
 type QuickEditAction = 'fill' | 'stroke' | 'shape' | 'text' | 'duplicate' | 'delete'
@@ -975,6 +1074,10 @@ function findResizeHandle(target: EventTarget | null): ResizeHandle | undefined 
   const element = target instanceof Element ? target.closest('[data-resize-handle]') : null
   const handle = element?.getAttribute('data-resize-handle')
   return handle && ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'].includes(handle) ? handle as ResizeHandle : undefined
+}
+
+function isRotateHandle(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest('[data-rotate-handle]'))
 }
 
 function setLineEndpoint(line: SVGLineElement, side: 'start' | 'end', point: { x: number; y: number }) {
@@ -1307,8 +1410,9 @@ function renderOverlay(stage: Drawing, ids: string[], options: OverlayOptions = 
   const activeTool = stage.node.getAttribute('data-active-tool')
   const selectedObjects = elementsForIds(stage.node, ids)
   const selectionBounds = unionBoxes(selectedObjects.map(getBox))
+  const resizeSelectionBounds = unionBoxes(selectedObjects.map(resizeBounds))
   if (selectionBounds && ids.length) {
-    const { x, y, width, height } = selectionBounds
+    const { x, y, width } = selectionBounds
     const single = selectedObjects.length === 1 ? selectedObjects[0] : undefined
     const singleTag = single?.tagName.toLowerCase()
     const canChangeShape = Boolean(single && !['line', 'text', 'image'].includes(singleTag ?? '')
@@ -1327,7 +1431,7 @@ function renderOverlay(stage: Drawing, ids: string[], options: OverlayOptions = 
       const toolbarHeight = 31
       const toolbarWidth = actions.length * buttonWidth + (actions.length + 1) * buttonGap
       const toolbarX = Math.max(viewport.x + 4, Math.min(viewport.x + viewport.width - toolbarWidth - 4, x + width / 2 - toolbarWidth / 2))
-      const toolbarY = Math.max(viewport.y + 4, Math.min(viewport.y + viewport.height - toolbarHeight - 4, y - toolbarHeight - 9))
+      const toolbarY = Math.max(viewport.y + 4, Math.min(viewport.y + viewport.height - toolbarHeight - 4, y - toolbarHeight - 34))
       const fillColor = toHexColor(single?.getAttribute('fill') ?? '') ?? '#dfe4ff'
       const strokeColor = toHexColor(single?.getAttribute('stroke') ?? '') ?? '#596fd8'
       layer.rect(toolbarWidth, toolbarHeight).move(toolbarX, toolbarY).radius(7).fill('#fff').stroke({ color: '#dfe3ed', width: 1 })
@@ -1342,16 +1446,31 @@ function renderOverlay(stage: Drawing, ids: string[], options: OverlayOptions = 
         drawQuickEditIcon(layer, action.id, buttonX + 3.5, toolbarY + 5, color)
       })
     }
-    const points: Record<ResizeHandle, [number, number]> = {
-      n: [x + width / 2, y - 6], ne: [x + width + 6, y - 6], e: [x + width + 6, y + height / 2], se: [x + width + 6, y + height + 6],
-      s: [x + width / 2, y + height + 6], sw: [x - 6, y + height + 6], w: [x - 6, y + height / 2], nw: [x - 6, y - 6],
-    }
-    for (const [handle, [cx, cy]] of Object.entries(points) as [ResizeHandle, [number, number]][]) {
-      const cursor = handle === 'n' || handle === 's' ? 'ns-resize'
-        : handle === 'e' || handle === 'w' ? 'ew-resize'
-          : handle === 'ne' || handle === 'sw' ? 'nesw-resize' : 'nwse-resize'
-      layer.rect(9, 9).center(cx, cy).fill('#fff').stroke({ color: '#5066d2', width: 1.6 })
-        .attr({ 'data-resize-handle': handle, 'pointer-events': 'all', cursor })
+    if (resizeSelectionBounds) {
+      const resizeBox = resizeSelectionBounds
+      const points: Record<ResizeHandle, [number, number]> = {
+        n: [resizeBox.x + resizeBox.width / 2, resizeBox.y - 6], ne: [resizeBox.x + resizeBox.width + 6, resizeBox.y - 6], e: [resizeBox.x + resizeBox.width + 6, resizeBox.y + resizeBox.height / 2], se: [resizeBox.x + resizeBox.width + 6, resizeBox.y + resizeBox.height + 6],
+        s: [resizeBox.x + resizeBox.width / 2, resizeBox.y + resizeBox.height + 6], sw: [resizeBox.x - 6, resizeBox.y + resizeBox.height + 6], w: [resizeBox.x - 6, resizeBox.y + resizeBox.height / 2], nw: [resizeBox.x - 6, resizeBox.y - 6],
+      }
+      for (const [handle, [cx, cy]] of Object.entries(points) as [ResizeHandle, [number, number]][]) {
+        const cursor = handle === 'n' || handle === 's' ? 'ns-resize'
+          : handle === 'e' || handle === 'w' ? 'ew-resize'
+            : handle === 'ne' || handle === 'sw' ? 'nesw-resize' : 'nwse-resize'
+        layer.rect(9, 9).center(cx, cy).fill('#fff').stroke({ color: '#5066d2', width: 1.6 })
+          .attr({ 'data-resize-handle': handle, 'pointer-events': 'all', cursor })
+      }
+      if (activeTool === 'select' && !stage.node.hasAttribute('data-connector-dragging') && !stage.node.hasAttribute('data-selected-freehand-object')) {
+        const above = resizeBox.y - 22 >= viewport.y + 9
+        const rotateX = resizeBox.x + resizeBox.width / 2
+        const rotateY = above ? resizeBox.y - 22 : resizeBox.y + resizeBox.height + 22
+        const stemStartY = above ? resizeBox.y - 5 : resizeBox.y + resizeBox.height + 5
+        const stemEndY = above ? rotateY + 9 : rotateY - 9
+        layer.line(rotateX, stemStartY, rotateX, stemEndY).stroke({ color: '#7655c7', width: 1.5 })
+        layer.circle(18).center(rotateX, rotateY).fill('#fff').stroke({ color: '#7655c7', width: 1.8 })
+          .attr({ 'data-rotate-handle': 'true', 'pointer-events': 'all', cursor: 'grab', role: 'button', 'aria-label': 'Obróć zaznaczone figury' })
+        layer.path(`M ${rounded(rotateX + 4)} ${rounded(rotateY - 2)} A 4 4 0 1 0 ${rounded(rotateX + 1)} ${rounded(rotateY + 4)} M ${rounded(rotateX + 4)} ${rounded(rotateY - 2)} l -3 -1 m 3 1 l -1 3`)
+          .fill('none').stroke({ color: '#7655c7', width: 1.25, linecap: 'round', linejoin: 'round' }).attr({ 'pointer-events': 'none' })
+      }
     }
   }
   const selectedLines = elementsForIds(stage.node, ids).flatMap(element => {
@@ -1460,67 +1579,33 @@ function resizedBounds(start: Box, handle: ResizeHandle, point: { x: number; y: 
   return { x: left, y: top, width: right - left, height: bottom - top }
 }
 
-function mappedCoordinate(value: number, start: number, size: number, target: number, nextSize: number): number {
-  return target + (size > 0 ? (value - start) * nextSize / size : 0)
-}
+function resizeElementFromSource(stage: SVGSVGElement, source: SVGElement, target: SVGElement, from: Box, to: Box) {
+  const sourceShape = textShapeGroup(source)
+  const targetShape = textShapeGroup(target)
+  if (sourceShape && targetShape) {
+    const stageResize = boxMapping(from, to)
+    const localResize = matrixInElementParent(stage, targetShape, stageResize)
+    const oldTransform = sourceShape.getAttribute('transform')
+    targetShape.setAttribute('transform', `${formatMatrix(localResize)}${oldTransform ? ` ${oldTransform}` : ''}`)
 
-function resizeElementFromSource(source: SVGElement, target: SVGElement, from: Box, to: Box) {
-  const tag = target.tagName.toLowerCase()
-  const scaleX = from.width > 0 ? to.width / from.width : 1
-  const scaleY = from.height > 0 ? to.height / from.height : 1
-  const set = (name: string, value: number) => target.setAttribute(name, rounded(value))
-  const sourceNumber = (name: string, fallback = 0) => Number(source.getAttribute(name)) || fallback
-  if (tag === 'rect' || tag === 'image' || tag === 'use') {
-    set('x', to.x)
-    set('y', to.y)
-    set('width', to.width)
-    set('height', to.height)
-    if (source.hasAttribute('rx')) set('rx', sourceNumber('rx') * scaleX)
-    if (source.hasAttribute('ry')) set('ry', sourceNumber('ry') * scaleY)
-  } else if (tag === 'ellipse') {
-    set('cx', to.x + to.width / 2)
-    set('cy', to.y + to.height / 2)
-    set('rx', to.width / 2)
-    set('ry', to.height / 2)
-  } else if (tag === 'circle') {
-    set('cx', to.x + to.width / 2)
-    set('cy', to.y + to.height / 2)
-    set('r', Math.min(to.width, to.height) / 2)
-  } else if (tag === 'line') {
-    for (const axis of ['x', 'y'] as const) {
-      const size = axis === 'x' ? from.width : from.height
-      const start = axis === 'x' ? from.x : from.y
-      const targetStart = axis === 'x' ? to.x : to.y
-      const targetSize = axis === 'x' ? to.width : to.height
-      for (const side of ['1', '2'] as const) {
-        const attribute = `${axis}${side}`
-        const fallbackPoint = axis === 'x'
-          ? (side === '1' ? to.x : to.x + to.width)
-          : (side === '1' ? to.y : to.y + to.height)
-        set(attribute, size > 0
-          ? mappedCoordinate(sourceNumber(attribute), start, size, targetStart, targetSize)
-          : fallbackPoint)
-      }
+    const label = target.querySelector<SVGTextElement>(':scope > text[data-editor-label="true"]')
+    const shapeBox = getBox(targetShape)
+    if (label && shapeBox) {
+      const center = pointFromStageToElement(stage, label, {
+        x: shapeBox.x + shapeBox.width / 2,
+        y: shapeBox.y + shapeBox.height / 2,
+      })
+      label.setAttribute('x', rounded(center.x))
+      label.setAttribute('y', rounded(center.y))
+      label.querySelectorAll<SVGTSpanElement>(':scope > tspan').forEach(line => line.setAttribute('x', rounded(center.x)))
     }
-  } else if (tag === 'polygon' || tag === 'polyline') {
-    const values = (source.getAttribute('points') ?? '').trim().split(/[\s,]+/).map(Number)
-    const points: string[] = []
-    for (let index = 0; index + 1 < values.length; index += 2) {
-      points.push(`${rounded(mappedCoordinate(values[index], from.x, from.width, to.x, to.width))},${rounded(mappedCoordinate(values[index + 1], from.y, from.height, to.y, to.height))}`)
-    }
-    target.setAttribute('points', points.join(' '))
-  } else if (tag === 'text') {
-    set('x', mappedCoordinate(sourceNumber('x', from.x), from.x, from.width, to.x, to.width))
-    set('y', mappedCoordinate(sourceNumber('y', from.y), from.y, from.height, to.y, to.height))
-    set('font-size', sourceNumber('font-size', 24) * Math.sqrt(Math.max(.0001, scaleX * scaleY)))
-  } else if (tag === 'g' && source.hasAttribute('data-shape-key')) {
-    target.setAttribute('transform', shapeTransform(to))
-  } else {
-    const tx = to.x - from.x * scaleX
-    const ty = to.y - from.y * scaleY
-    const oldTransform = source.getAttribute('transform')
-    target.setAttribute('transform', `matrix(${rounded(scaleX)} 0 0 ${rounded(scaleY)} ${rounded(tx)} ${rounded(ty)})${oldTransform ? ` ${oldTransform}` : ''}`)
+    return
   }
+
+  const stageResize = boxMapping(from, to)
+  const localResize = matrixInElementParent(stage, target as SVGGraphicsElement, stageResize)
+  const oldTransform = source.getAttribute('transform')
+  target.setAttribute('transform', `${formatMatrix(localResize)}${oldTransform ? ` ${oldTransform}` : ''}`)
 }
 
 function updateMarkerColor(stage: SVGSVGElement, element: SVGElement, color: string) {
@@ -1929,7 +2014,7 @@ export function VectorEditor({
         stage.node.removeAttribute('data-selected-pen-node')
         stage.node.removeAttribute('data-selected-pen-nodes')
       } else if (selectedPenNodeIndex !== null) stage.node.setAttribute('data-selected-pen-node', `${selectedPenNodeIndex}`)
-      const bounds = unionBoxes(selectedElements.map(getBox))
+      const bounds = unionBoxes(selectedElements.map(resizeBounds))
       setSelectionBounds(bounds ?? null)
       setGeometryDraft(bounds ? boxDraft(bounds) : null)
       setRotationDraft(selectedElements[0]?.getAttribute('data-editor-rotation') ?? '0')
@@ -2248,11 +2333,56 @@ export function VectorEditor({
                 const smoothing = Number(strokeElement.getAttribute('data-freehand-smoothing'))
                 const pressureSensitivity = Number(strokeElement.getAttribute('data-freehand-pressure-sensitivity'))
                 const tiltSensitivity = Number(strokeElement.getAttribute('data-freehand-tilt-sensitivity'))
-                const pathData = remainingGroups.map(points => pressureStrokeElement
+                const pathDataFor = (points: Point[]) => pressureStrokeElement
                   ? pressureStroke(points, width, Number.isFinite(pressureSensitivity) ? pressureSensitivity : pressureSensitivityRef.current, Number.isFinite(tiltSensitivity) ? tiltSensitivity : tiltSensitivityRef.current)
-                  : smoothStroke(points, Number.isFinite(smoothing) ? smoothing : smoothingRef.current)).join(' ')
-                strokeElement.setAttribute('d', pathData)
-                strokeElement.setAttribute('data-freehand-points', JSON.stringify(remainingGroups))
+                  : smoothStroke(points, Number.isFinite(smoothing) ? smoothing : smoothingRef.current)
+                if (remainingGroups.length > 1) {
+                  const fragments = remainingGroups.map((points, index) => {
+                    const fragment = cloneFreehandObjectPath(element, strokeElement)
+                    fragment.stroke.setAttribute('d', pathDataFor(points))
+                    fragment.stroke.setAttribute('data-freehand-points', JSON.stringify([points]))
+                    fragment.object.removeAttribute('data-group-id')
+                    fragment.object.setAttribute('data-object-id', crypto.randomUUID())
+                    fragment.object.setAttribute('pointer-events', 'all')
+                    fragment.object.querySelectorAll('[data-object-id], [data-group-id]').forEach(node => {
+                      node.removeAttribute('data-object-id')
+                      node.removeAttribute('data-group-id')
+                    })
+                    if (index > 0) {
+                      fragment.object.removeAttribute('id')
+                      fragment.object.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'))
+                    }
+                    const layerName = element.getAttribute('data-layer-name')
+                    if (layerName) fragment.object.setAttribute('data-layer-name', `${layerName} · fragment ${index + 1}`)
+                    return fragment.object
+                  })
+                  const originalObjectId = element.getAttribute('data-object-id')
+                  const nextSibling = element.nextSibling
+                  if (strokeElement === element) element.remove()
+                  else {
+                    strokeElement.remove()
+                    let emptyAncestor: Element | null = strokeElement.parentElement
+                    while (emptyAncestor && emptyAncestor !== element && emptyAncestor.children.length === 0) {
+                      const parent = emptyAncestor.parentElement
+                      emptyAncestor.remove()
+                      emptyAncestor = parent
+                    }
+                    if (!element.children.length) element.remove()
+                  }
+                  const originalWasRemoved = !element.isConnected
+                  const insertionPoint = originalWasRemoved ? nextSibling : element.nextSibling
+                  fragments.forEach((fragment, index) => {
+                    if (!originalWasRemoved) {
+                      fragment.removeAttribute('id')
+                      fragment.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'))
+                    }
+                    if (originalWasRemoved && index === 0 && originalObjectId) fragment.setAttribute('data-object-id', originalObjectId)
+                    stage.node.insertBefore(fragment, insertionPoint)
+                  })
+                } else {
+                  strokeElement.setAttribute('d', pathDataFor(remainingGroups[0]))
+                  strokeElement.setAttribute('data-freehand-points', JSON.stringify(remainingGroups))
+                }
               }
               changed = true
             }
@@ -2271,10 +2401,7 @@ export function VectorEditor({
       const parentBox = parent ? textShapeBounds(parent) : undefined
       const x = parentBox ? parentBox.x + parentBox.width / 2 : existingBox?.x ?? location.x
       const y = parentBox ? parentBox.y + parentBox.height / 2 : existingBox?.y ?? location.y
-      const stageMatrix = stage.node.getScreenCTM()
-      const textMatrix = existing ? (existing as SVGGraphicsElement).getScreenCTM() : null
-      const textToStage = stageMatrix && textMatrix ? stageMatrix.inverse().multiply(textMatrix) : null
-      const fontScale = textToStage ? Math.sqrt(Math.max(.0001, Math.hypot(textToStage.a, textToStage.b) * Math.hypot(textToStage.c, textToStage.d))) : 1
+      const fontScale = existing ? elementScaleInStage(stage.node, existing as SVGGraphicsElement) : 1
       const size = Number(existing?.getAttribute('font-size')) * fontScale || (parentBox
         ? Math.max(8, Math.min(fontSizeRef.current, parentBox.width / 6, parentBox.height * .45))
         : fontSizeRef.current)
@@ -2312,6 +2439,11 @@ export function VectorEditor({
         const editing = textEdit.current
         if (!editing || editing.input !== input) return
         const value = input.value.trim()
+        if (editing.element && value === textEditValue(editing.element).trim()) {
+          textEdit.current = null
+          input.remove()
+          return
+        }
         let changed = false
         if (editing.element) {
           if (!value) editing.element.remove()
@@ -2321,21 +2453,22 @@ export function VectorEditor({
             const shapeBox = getBox(shape)
             if (shapeBox) {
               const label = editing.element as SVGTextElement
-              const centerX = shapeBox.x + shapeBox.width / 2
-              const centerY = shapeBox.y + shapeBox.height / 2
+              const center = pointFromStageToElement(stage.node, label, { x: shapeBox.x + shapeBox.width / 2, y: shapeBox.y + shapeBox.height / 2 })
+              const fontScale = elementScaleInStage(stage.node, label)
+              const fontSize = editing.fontSize / fontScale
               const family = label.getAttribute('font-family') ?? fontFamilyRef.current
               const weight = label.getAttribute('font-weight') ?? fontWeightRef.current
               const italic = label.getAttribute('font-style') === 'italic'
               label.setAttribute('data-editor-label', 'true')
-              label.setAttribute('x', rounded(centerX))
-              label.setAttribute('y', rounded(centerY))
-              label.setAttribute('font-size', rounded(editing.fontSize))
+              label.setAttribute('x', rounded(center.x))
+              label.setAttribute('y', rounded(center.y))
+              label.setAttribute('font-size', rounded(fontSize))
               label.setAttribute('font-family', family)
               label.setAttribute('font-weight', weight)
               label.setAttribute('text-anchor', 'middle')
               label.setAttribute('dominant-baseline', 'middle')
-              const lines = wrapTextToWidth(value, shapeBox.width * .84, { family, size: editing.fontSize, weight, italic })
-              setSvgTextLines(label, lines, editing.fontSize * 1.2, centerX, true)
+              const lines = wrapTextToWidth(value, shapeBox.width * .84 / fontScale, { family, size: fontSize, weight, italic })
+              setSvgTextLines(label, lines, fontSize * 1.2, center.x, true)
               growTextShape(shape, label)
               select([object.getAttribute('data-object-id') ?? objectId])
               updateConnectors(stage.node)
@@ -2352,27 +2485,28 @@ export function VectorEditor({
           const { object, shape } = ensureTextShapeContainer(stage.node, editing.parent, objectId)
           const shapeBox = getBox(shape)
           if (!shapeBox) return
-          const centerX = shapeBox.x + shapeBox.width / 2
-          const centerY = shapeBox.y + shapeBox.height / 2
+          const center = pointFromStageToElement(stage.node, object, { x: shapeBox.x + shapeBox.width / 2, y: shapeBox.y + shapeBox.height / 2 })
+          const fontScale = elementScaleInStage(stage.node, object)
+          const fontSize = editing.fontSize / fontScale
           const child = document.createElementNS(SVG_NS, 'text')
-          child.setAttribute('x', rounded(centerX))
-          child.setAttribute('y', rounded(centerY))
+          child.setAttribute('x', rounded(center.x))
+          child.setAttribute('y', rounded(center.y))
           child.setAttribute('text-anchor', 'middle')
           child.setAttribute('dominant-baseline', 'middle')
           child.setAttribute('font-family', fontFamilyRef.current)
-          child.setAttribute('font-size', `${editing.fontSize}`)
+          child.setAttribute('font-size', `${fontSize}`)
           child.setAttribute('font-weight', fontWeightRef.current)
           child.setAttribute('fill', strokeColorRef.current)
           child.setAttribute('stroke', '#fff')
-          child.setAttribute('stroke-width', `${Math.max(2, editing.fontSize * .12)}`)
+          child.setAttribute('stroke-width', `${Math.max(2, fontSize * .12)}`)
           child.setAttribute('stroke-linejoin', 'round')
           child.setAttribute('paint-order', 'stroke fill')
           child.setAttribute('stroke-opacity', '1')
           child.setAttribute('pointer-events', 'all')
           child.setAttribute('data-editor-label', 'true')
           if (fontItalicRef.current) child.setAttribute('font-style', 'italic')
-          const lines = wrapTextToWidth(value, shapeBox.width * .84, { family: fontFamilyRef.current, size: editing.fontSize, weight: fontWeightRef.current, italic: fontItalicRef.current })
-          setSvgTextLines(child, lines, editing.fontSize * 1.2, centerX, true)
+          const lines = wrapTextToWidth(value, shapeBox.width * .84 / fontScale, { family: fontFamilyRef.current, size: fontSize, weight: fontWeightRef.current, italic: fontItalicRef.current })
+          setSvgTextLines(child, lines, fontSize * 1.2, center.x, true)
           object.append(child)
           growTextShape(shape, child)
           select([object.getAttribute('data-object-id') ?? objectId])
@@ -2724,19 +2858,40 @@ export function VectorEditor({
         return
       }
 
+      if (isRotateHandle(event.target) && selectedIdsRef.current.length) {
+        const ids = [...selectedIdsRef.current]
+        const elements = elementsForIds(stage.node, ids)
+        const bounds = unionBoxes(elements.map(resizeBounds))
+        if (!bounds) return
+        const center = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }
+        stage.node.setPointerCapture(event.pointerId)
+        interactionPointerId.current = event.pointerId
+        interaction.current = {
+          type: 'rotate',
+          ids,
+          center,
+          startAngle: Math.atan2(location.y - center.y, location.x - center.x),
+          moved: false,
+          targets: elements.map(element => ({ element, source: element.cloneNode(true) as SVGElement })),
+        }
+        return
+      }
+
       const resizeHandle = findResizeHandle(event.target)
       if (resizeHandle && selectedIdsRef.current.length) {
         const ids = selectedIdsRef.current
         const elements = elementsForIds(stage.node, ids)
-        const startBounds = unionBoxes(elements.map(getBox))
+        const startBounds = unionBoxes(elements.map(resizeBounds))
         if (!startBounds) return
+        stage.node.setPointerCapture(event.pointerId)
+        interactionPointerId.current = event.pointerId
         interaction.current = {
           type: 'resize',
           ids,
           startBounds,
           handle: resizeHandle,
           moved: false,
-          targets: elements.map(element => ({ element, source: element.cloneNode(true) as SVGElement, box: getBox(element) }))
+          targets: elements.map(element => ({ element, source: element.cloneNode(true) as SVGElement, box: resizeBounds(element) }))
             .filter((item): item is { element: SVGElement; source: SVGElement; box: Box } => Boolean(item.box)),
         }
         return
@@ -2929,14 +3084,39 @@ export function VectorEditor({
         }
         updateConnectors(stage.node)
         renderOverlay(stage, [current.id])
+      } else if (current.type === 'rotate') {
+        const pointerAngle = Math.atan2(location.y - current.center.y, location.x - current.center.x)
+        const rawAngle = pointerAngle - current.startAngle
+        const delta = ((rawAngle + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI
+        const degrees = delta * 180 / Math.PI
+        current.moved = current.moved || Math.abs(degrees) > .05
+        if (!current.moved) return
+        const radians = delta
+        const cosine = Math.cos(radians)
+        const sine = Math.sin(radians)
+        const stageRotation = new DOMMatrix([
+          cosine, sine, -sine, cosine,
+          current.center.x - cosine * current.center.x + sine * current.center.y,
+          current.center.y - sine * current.center.x - cosine * current.center.y,
+        ])
+        current.targets.forEach(({ element, source }) => {
+          const localRotation = matrixInElementParent(stage.node, element as SVGGraphicsElement, stageRotation)
+          const oldTransform = source.getAttribute('transform')
+          if (!element.hasAttribute('data-editor-base-transform')) element.setAttribute('data-editor-base-transform', oldTransform ?? '')
+          const previousAngle = Number(source.getAttribute('data-editor-rotation')) || 0
+          element.setAttribute('data-editor-rotation', rounded(previousAngle + degrees))
+          element.setAttribute('transform', `${formatMatrix(localRotation)}${oldTransform ? ` ${oldTransform}` : ''}`)
+        })
+        updateConnectors(stage.node)
+        renderOverlay(stage, current.ids)
       } else if (current.type === 'resize') {
-        const keepSquare = current.targets.length === 1 && current.targets[0].element.tagName.toLowerCase() === 'circle'
+        const keepSquare = current.targets.length === 1 && isCircleGeometry(current.targets[0].element)
         const constrained = current.targets.some(target => target.element.getAttribute('data-layout-constraint') === 'aspect')
         const bounds = resizedBounds(current.startBounds, current.handle, location, keepSquare, constrained ? current.startBounds.width / Math.max(current.startBounds.height, .1) : undefined)
         current.moved = current.moved || Math.abs(bounds.width - current.startBounds.width) + Math.abs(bounds.height - current.startBounds.height) + Math.abs(bounds.x - current.startBounds.x) + Math.abs(bounds.y - current.startBounds.y) > .1
         const scaleX = current.startBounds.width > 0 ? bounds.width / current.startBounds.width : 1
         const scaleY = current.startBounds.height > 0 ? bounds.height / current.startBounds.height : 1
-        current.targets.forEach(({ element, source, box }) => resizeElementFromSource(source, element, box, {
+        current.targets.forEach(({ element, source, box }) => resizeElementFromSource(stage.node, source, element, box, {
           x: bounds.x + (box.x - current.startBounds.x) * scaleX,
           y: bounds.y + (box.y - current.startBounds.y) * scaleY,
           width: current.startBounds.width === 0 ? bounds.width : box.width * scaleX,
@@ -3115,6 +3295,9 @@ export function VectorEditor({
         stage.node.removeAttribute('data-connector-dragging')
         if (current.moved) recordHistory(stage)
         renderOverlay(stage, [current.id])
+      } else if (current.type === 'rotate') {
+        if (current.moved) recordHistory(stage)
+        select(current.ids)
       } else if (current.type === 'resize') {
         if (current.moved) recordHistory(stage)
         select(current.ids)
@@ -3499,13 +3682,13 @@ export function VectorEditor({
     const ids = selectedIdsRef.current
     if (!stage || !ids.length) return
     const selectedElements = elementsForIds(stage.node, ids)
-    if (selectedElements.length === 1 && selectedElements[0].tagName.toLowerCase() === 'circle') {
+    if (selectedElements.length === 1 && isCircleGeometry(selectedElements[0])) {
       const size = Math.max(next.width, next.height)
       next = { ...next, width: size, height: size }
     }
-    const from = unionBoxes(selectedElements.map(getBox))
+    const from = unionBoxes(selectedElements.map(resizeBounds))
     if (!from) return
-    const targets = elementsForIds(stage.node, ids).map(element => ({ element, source: element.cloneNode(true) as SVGElement, box: getBox(element) })).filter((item): item is { element: SVGElement; source: SVGElement; box: Box } => Boolean(item.box))
+    const targets = elementsForIds(stage.node, ids).map(element => ({ element, source: element.cloneNode(true) as SVGElement, box: resizeBounds(element) })).filter((item): item is { element: SVGElement; source: SVGElement; box: Box } => Boolean(item.box))
     targets.forEach(({ element, source, box }) => {
       const targetBox = {
         x: next.x + (box.x - from.x) * (from.width > 0 ? next.width / from.width : 1),
@@ -3513,7 +3696,7 @@ export function VectorEditor({
         width: from.width === 0 ? next.width : box.width * next.width / from.width,
         height: from.height === 0 ? next.height : box.height * next.height / from.height,
       }
-      resizeElementFromSource(source, element, box, targetBox)
+      resizeElementFromSource(stage.node, source, element, box, targetBox)
     })
     updateConnectors(stage.node)
     select(ids)
@@ -3527,7 +3710,7 @@ export function VectorEditor({
     const selectedElements = stage ? elementsForIds(stage.node, selectedIdsRef.current) : []
     let width = Math.max(0.1, value(geometryDraft.width, selectionBounds.width))
     let height = Math.max(0.1, value(geometryDraft.height, selectionBounds.height))
-    if (selectedElements.length === 1 && selectedElements[0].tagName.toLowerCase() === 'circle') {
+    if (selectedElements.length === 1 && isCircleGeometry(selectedElements[0])) {
       const widthChanged = Math.abs(width - selectionBounds.width) > .01
       const heightChanged = Math.abs(height - selectionBounds.height) > .01
       if (widthChanged && !heightChanged) height = width
@@ -3737,7 +3920,7 @@ export function VectorEditor({
     const angle = Number(rotationDraft)
     if (!stage || !Number.isFinite(angle)) return
     elementsForIds(stage.node, selectedIdsRef.current).forEach(element => {
-      const box = getBox(element)
+      const box = resizeBounds(element)
       if (!box) return
       const base = element.getAttribute('data-editor-base-transform') ?? element.getAttribute('transform') ?? ''
       element.setAttribute('data-editor-base-transform', base)
@@ -5688,22 +5871,8 @@ export function VectorEditor({
                 <rect data-minimap-viewport="true" x={viewBox.x} y={viewBox.y} width={viewBox.width} height={viewBox.height} fill="#596fd81c" stroke="#5066d2" strokeWidth="2" vectorEffect="non-scaling-stroke" pointerEvents="all" style={{ cursor: 'move' }} />
               </svg><span>{miniObjects.length} elementów</span></div>}
             </div>
-            {commentsPanelOpen && <aside className="drawing-comments-panel" aria-label="Komentarze do notatki">
-              <header className="drawing-comments-panel-header">
-                <div><span className="drawing-comments-panel-icon"><MessageSquare size={15} /></span><div><strong>Komentarze</strong><small>{comments.length} {comments.length === 1 ? 'komentarz' : 'komentarzy'}</small></div></div>
-                <button className="tool-button" onClick={() => setCommentsPanelOpen(false)} aria-label="Ukryj panel komentarzy" title="Ukryj panel komentarzy"><X size={14} /></button>
-              </header>
-              <button className="button secondary drawing-comments-add" onClick={addComment}><MessageSquare size={14} />Dodaj komentarz</button>
-              <p className="drawing-comments-hint">Komentarze są przechowywane lokalnie dla tej notatki.</p>
-              <div className="drawing-comments-list">
-                {comments.length ? comments.map((comment, index) => <article className="drawing-comment-card" key={comment.id}>
-                  <button className={`drawing-comment-card-content ${activeCommentId === comment.id ? 'active' : ''}`} onClick={() => setActiveCommentId(activeCommentId === comment.id ? null : comment.id)} aria-pressed={activeCommentId === comment.id}>
-                    <span><MessageSquare size={12} />Komentarz {index + 1}</span><p>{comment.text}</p>
-                  </button>
-                  <button className="tool-button drawing-comment-delete" onClick={() => { setComments(current => current.filter(item => item.id !== comment.id)); if (activeCommentId === comment.id) setActiveCommentId(null) }} aria-label={`Usuń komentarz ${index + 1}`} title="Usuń komentarz"><Trash2 size={13} /></button>
-                </article>) : <div className="drawing-comments-empty"><MessageSquare size={20} /><strong>Brak komentarzy</strong><span>Dodaj pierwszy komentarz, aby zachować uwagę przy tej planszy.</span></div>}
-              </div>
-              <SharedCommentsPanel embedded comments={sharedComments} onChange={onSharedCommentsChange} />
+            {commentsPanelOpen && <aside className="drawing-comments-panel" aria-label="Wspólne szybkie zapiski">
+              <SharedCommentsPanel embedded comments={sharedComments} onChange={onSharedCommentsChange} onClose={() => setCommentsPanelOpen(false)} />
             </aside>}
           </div>
         </div>
