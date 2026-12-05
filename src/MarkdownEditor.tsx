@@ -24,11 +24,11 @@ import {
 import { listener, listenerCtx } from '@milkdown/kit/plugin/listener'
 import { clipboard } from '@milkdown/kit/plugin/clipboard'
 import { baseKeymap, toggleMark as toggleProseMark } from '@milkdown/kit/prose/commands'
-import { TextSelection } from '@milkdown/kit/prose/state'
+import { Plugin, PluginKey, TextSelection } from '@milkdown/kit/prose/state'
 import { CellSelection } from '@milkdown/kit/prose/tables'
 import { splitListItem as splitListItemInList } from '@milkdown/kit/prose/schema-list'
-import type { EditorView } from '@milkdown/kit/prose/view'
-import { $useKeymap, getMarkdown, replaceRange } from '@milkdown/kit/utils'
+import { Decoration, DecorationSet, type EditorView } from '@milkdown/kit/prose/view'
+import { $prose, $useKeymap, getMarkdown, replaceRange } from '@milkdown/kit/utils'
 import { markdownForEditor, markdownFromEditor } from './content'
 import { MarkdownContextMenu, type MarkdownMenuAction, type MarkdownNoteAction } from './MarkdownContextMenu'
 import { MarkdownTableMenu, type MarkdownTableAction } from './MarkdownTableMenu'
@@ -105,6 +105,40 @@ const tableEnterKeymap = $useKeymap('tableEnterKeymap', {
       }
     },
   },
+})
+
+function nestedListMarkerDecorations(doc: import('@milkdown/kit/prose/model').Node): DecorationSet {
+  const decorations: Decoration[] = []
+  doc.descendants((node, pos) => {
+    if (node.type.name !== 'bullet_list') return true
+
+    const $pos = doc.resolve(pos)
+    let depth = 1
+    for (let ancestor = 1; ancestor <= $pos.depth; ancestor++) {
+      const ancestorType = $pos.node(ancestor).type.name
+      if (ancestorType === 'bullet_list' || ancestorType === 'ordered_list') depth += 1
+    }
+    const marker = depth % 2 === 1 ? 'disc' : 'circle'
+    decorations.push(Decoration.node(pos, pos + node.nodeSize, { 'data-no-tie-list-marker': marker }))
+    return true
+  })
+  return DecorationSet.create(doc, decorations)
+}
+
+const nestedListMarkers = $prose(() => {
+  const key = new PluginKey<DecorationSet>('noTieNestedListMarkers')
+  return new Plugin<DecorationSet>({
+    key,
+    state: {
+      init: (_config, state) => nestedListMarkerDecorations(state.doc),
+      apply: (transaction, previous, _oldState, newState) => transaction.docChanged
+        ? nestedListMarkerDecorations(newState.doc)
+        : previous,
+    },
+    props: {
+      decorations: state => key.getState(state),
+    },
+  })
 })
 
 function readShortcuts(): EditorShortcutMap {
@@ -226,19 +260,6 @@ function markdownWarnings(markdown: string, notes: import('./types').Note[]): st
   for (const target of [...new Set(unresolved)].slice(0, 8)) warnings.push(`Nie znaleziono notatki „${target}”.`)
   if (!warnings.length) warnings.push('Nie znaleziono problemów w Markdownzie ani linkach.')
   return warnings
-}
-
-function updateNestedListMarkers(root: HTMLElement): void {
-  const lists = root.querySelectorAll<HTMLElement>('.milkdown ul, .milkdown ol')
-  for (const list of lists) {
-    const parentList = list.parentElement?.closest<HTMLElement>('.milkdown ul, .milkdown ol')
-    const parentDepth = parentList ? Number(parentList.dataset.noTieListDepth) || 1 : 0
-    const depth = parentDepth + 1
-    list.dataset.noTieListDepth = String(depth)
-    if (list.tagName === 'UL') {
-      list.dataset.noTieListMarker = depth % 2 === 1 ? 'disc' : 'circle'
-    }
-  }
 }
 
 function tablePositionAt(doc: import('@milkdown/kit/prose/model').Node, pos: number): number | undefined {
@@ -400,7 +421,7 @@ export function MarkdownEditor({
           markdownUpdateTimer.current = window.setTimeout(() => flushPendingMarkdownUpdate(), 180)
         })
       })
-      .use([...commonmark, columnResizingPlugin, ...gfm, clipboard, ...shiftEnterAsEnterKeymap, ...tableEnterKeymap, ...markdownMarkupPlugins, ...noteEmbedPlugins, listener])
+      .use([...commonmark, columnResizingPlugin, ...gfm, clipboard, ...shiftEnterAsEnterKeymap, ...tableEnterKeymap, nestedListMarkers, ...markdownMarkupPlugins, ...noteEmbedPlugins, listener])
     void editor.create().then(() => {
       editorRef.current = editor
       const editorView = editor.ctx.get(editorViewCtx)
@@ -426,15 +447,6 @@ export function MarkdownEditor({
       editorRef.current = null
       void editor.destroy()
     }
-  }, [noteId, revision, initialDocument, readOnly])
-
-  useEffect(() => {
-    const editorRoot = root.current
-    if (!editorRoot) return
-    updateNestedListMarkers(editorRoot)
-    const observer = new MutationObserver(() => updateNestedListMarkers(editorRoot))
-    observer.observe(editorRoot, { childList: true, subtree: true })
-    return () => observer.disconnect()
   }, [noteId, revision, initialDocument, readOnly])
 
   useEffect(() => {
