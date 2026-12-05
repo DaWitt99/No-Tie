@@ -868,16 +868,23 @@ function App() {
       directNotes.slice(0, limit).forEach(note => entries.push({ kind: 'note', note, depth }))
       if (directNotes.length > limit) entries.push({ kind: 'more', folder, depth, remaining: directNotes.length - limit })
     }
-    const addFolders = (parent: string, depth: number) => {
-      for (const path of foldersByParent.get(parent) ?? []) {
-        entries.push({ kind: 'folder', path, depth })
-        if (collapsedFolders.has(path)) continue
-        addNotes(path, depth)
-        addFolders(path, depth + 1)
-      }
-    }
     addNotes('', 0)
-    addFolders('', 0)
+    const folderStack: Array<{ children: string[]; depth: number; index: number }> = [
+      { children: foldersByParent.get('') ?? [], depth: 0, index: 0 },
+    ]
+    while (folderStack.length) {
+      const current = folderStack.at(-1)!
+      if (current.index >= current.children.length) {
+        folderStack.pop()
+        continue
+      }
+
+      const path = current.children[current.index++]!
+      entries.push({ kind: 'folder', path, depth: current.depth })
+      if (collapsedFolders.has(path)) continue
+      addNotes(path, current.depth)
+      folderStack.push({ children: foldersByParent.get(path) ?? [], depth: current.depth + 1, index: 0 })
+    }
     return entries
   }, [notesByFolder, folderNoteLimits, foldersByParent, collapsedFolders])
   const rootNotes = notesByFolder.get('') ?? []

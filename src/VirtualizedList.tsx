@@ -1,5 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
+function clampScrollTop(top: number, height: number, itemCount: number, itemHeight: number) {
+  return Math.max(0, Math.min(top, Math.max(0, itemCount * itemHeight - height)))
+}
+
 export function VirtualizedList<T>({
   items,
   itemHeight,
@@ -24,17 +28,22 @@ export function VirtualizedList<T>({
   const container = useRef<HTMLDivElement>(null)
   const callback = useRef(onItemsRendered)
   const frame = useRef(0)
+  const itemCountRef = useRef(items.length)
   const [viewport, setViewport] = useState({ height: 0, top: 0 })
-  const start = Math.max(0, Math.floor(viewport.top / itemHeight) - overscan)
+  const top = clampScrollTop(viewport.top, viewport.height, items.length, itemHeight)
+  const start = Math.min(items.length, Math.max(0, Math.floor(top / itemHeight) - overscan))
   const visibleCount = Math.max(1, Math.ceil(viewport.height / itemHeight) + overscan * 2)
   const end = Math.min(items.length, start + visibleCount)
 
   useEffect(() => { callback.current = onItemsRendered }, [onItemsRendered])
   useLayoutEffect(() => {
+    itemCountRef.current = items.length
     const element = container.current
     if (!element) return
+    window.cancelAnimationFrame(frame.current)
     const measure = () => setViewport(current => {
-      const next = { height: element.clientHeight, top: Math.min(element.scrollTop, Math.max(0, items.length * itemHeight - element.clientHeight)) }
+      const height = element.clientHeight
+      const next = { height, top: clampScrollTop(element.scrollTop, height, items.length, itemHeight) }
       return current.height === next.height && current.top === next.top ? current : next
     })
     measure()
@@ -48,7 +57,11 @@ export function VirtualizedList<T>({
   return <div className={className} data-drop-folder={dataDropFolder} ref={container} onScroll={event => {
     const element = event.currentTarget
     window.cancelAnimationFrame(frame.current)
-    frame.current = window.requestAnimationFrame(() => setViewport({ height: element.clientHeight, top: element.scrollTop }))
+    frame.current = window.requestAnimationFrame(() => {
+      const height = element.clientHeight
+      const top = clampScrollTop(element.scrollTop, height, itemCountRef.current, itemHeight)
+      setViewport(current => current.height === height && current.top === top ? current : { height, top })
+    })
   }}>
     <div className="virtualized-spacer" style={{ height: start * itemHeight }} aria-hidden="true" />
     {items.slice(start, end).map((item, offset) => {
